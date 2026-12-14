@@ -55,32 +55,37 @@ export default {
 
 		const userAgent = (request.headers.get('User-Agent') || '').toLowerCase();
 		const isPanel = !url.search && (userAgent.includes('mozilla') || userAgent.includes('chrome') || userAgent.includes('safari'));
-		if (isPanel || url.searchParams.has('manage')) return renderPanel(env, token, guest, request);
+		let workspace;
+		try {
+			workspace = await readWorkspace(env);
+		} catch {
+			return jsonResponse({ success: false, message: '工作区读取失败，请检查 KV 和 CONFIG.json 后重试' }, 503);
+		}
+		if (isPanel || url.searchParams.has('manage')) return renderPanel(env, token, guest, request, workspace);
 
-		const [sources, template, legacyConfig, rawSettings] = await Promise.all([
-			readKV(env, 'LINK.txt', null),
-			readKV(env, 'clash-template.yaml', ''),
-			readKV(env, 'clash-config.yaml', ''),
-			readKV(env, 'CONFIG.json', '{}')
-		]);
-		const activeTemplate = template || legacyConfig || DEFAULT_CONFIG;
+		const clientParam = (url.searchParams.get('client') || 'mihomo').toLowerCase();
+		const targetClient = clientParam === 'clash' ? 'clash' : 'mihomo';
+		const { sources, activeTemplate, settings } = workspace;
 		let output;
+		let warnings = [];
 		try {
 			const activeSources = sources ?? sourcesFromConfig(activeTemplate);
-			const preferences = storedPreferences(rawSettings, activeTemplate, activeSources);
-			output = buildClashConfig(activeSources, activeTemplate, preferences);
+			const preferences = storedPreferences(settings, activeTemplate, activeSources);
+			const built = buildClashConfigWithReport(activeSources, activeTemplate, preferences, { client: targetClient });
+			output = built.config;
+			warnings = built.warnings;
 		} catch (error) {
 			return jsonResponse({ success: false, message: error.message || '配置生成失败' }, 422);
 		}
-		return new Response(output, {
-			headers: {
-				'content-type': 'application/yaml; charset=utf-8',
-				'profile-update-interval': '6',
-				'cache-control': 'no-store',
-				'x-config-generated-at': new Date().toISOString(),
-				'content-disposition': `attachment; filename*=utf-8''${encodeURIComponent(env.SUBNAME || DEFAULT_NAME)}.yaml`
-			}
-		});
+		const headers = {
+			'content-type': 'application/yaml; charset=utf-8',
+			'profile-update-interval': '6',
+			'cache-control': 'no-store',
+			'x-config-generated-at': new Date().toISOString(),
+			'content-disposition': `attachment; filename*=utf-8''${encodeURIComponent(env.SUBNAME || DEFAULT_NAME)}.yaml`
+		};
+		if (warnings.length) headers['x-config-warnings'] = encodeURIComponent(warnings.map(w => w.message).slice(0, 8).join('; '));
+		return new Response(output, { headers });
 	}
 };
 
@@ -90,7 +95,9 @@ async function saveRequest(request, env, canWrite) {
 		const data = await request.json();
 		if (data.type === 'preview') {
 			if (typeof data.content !== 'string' || typeof data.template !== 'string') return jsonResponse({ success: false, message: '预览数据无效' }, 400);
-			return jsonResponse({ success: true, config: buildClashConfig(data.content, data.template || DEFAULT_CONFIG, normalizePreferences(data.preferences)) });
+			const targetClient = String(data.client || 'mihomo').toLowerCase() === 'clash' ? 'clash' : 'mihomo';
+			const built = buildClashConfigWithReport(data.content, data.template || DEFAULT_CONFIG, normalizePreferences(data.preferences), { client: targetClient });
+			return jsonResponse({ success: true, config: built.config, warnings: built.warnings, stats: built.stats, client: targetClient });
 		}
 		if (data.type === 'import-config') {
 			if (typeof data.content !== 'string') return jsonResponse({ success: false, message: 'YAML 内容无效' }, 400);
@@ -103,12 +110,17 @@ async function saveRequest(request, env, canWrite) {
 			const preferences = normalizePreferences(data.preferences);
 			if (!preferences.useSubscriptions && !preferences.useNodes) return jsonResponse({ success: false, message: '订阅源和节点记录至少启用一项' }, 400);
 			buildClashConfig(data.content, data.template || DEFAULT_CONFIG, preferences);
-			const oldSettings = parseJSON(await readKV(env, 'CONFIG.json', '{}'), {});
-			await Promise.all([
-				env.KV.put('LINK.txt', data.content),
-				env.KV.put('clash-template.yaml', data.template || DEFAULT_CONFIG),
-				env.KV.put('CONFIG.json', JSON.stringify({ ...oldSettings, ...preferences }, null, 2))
-			]);
+			try {
+				const oldSettings = await readSettings(env);
+				const writes = await Promise.allSettled([
+					env.KV.put('LINK.txt', data.content),
+					env.KV.put('clash-template.yaml', data.template || DEFAULT_CONFIG),
+					env.KV.put('CONFIG.json', JSON.stringify({ ...oldSettings, ...preferences }, null, 2))
+				]);
+				if (writes.some(result => result.status === 'rejected')) throw new Error();
+			} catch {
+				return jsonResponse({ success: false, message: '工作区未完整保存，请检查 KV 和 CONFIG.json 后重试' }, 503);
+			}
 			return jsonResponse({ success: true, message: '工作区已保存，后续订阅请求将动态生成配置' });
 		}
 		if (data.type === 'clash-data') {
@@ -122,7 +134,7 @@ async function saveRequest(request, env, canWrite) {
 			return jsonResponse({ success: true, message: 'Clash configuration saved' });
 		}
 		if (data.type === 'tg-config') {
-			const oldConfig = JSON.parse(await readKV(env, 'CONFIG.json', '{}'));
+			const oldConfig = await readSettings(env);
 			await env.KV.put('CONFIG.json', JSON.stringify({ ...oldConfig, ...data.config }, null, 2));
 			return jsonResponse({ success: true, message: 'Notification settings saved' });
 		}
@@ -132,16 +144,25 @@ async function saveRequest(request, env, canWrite) {
 	}
 }
 
-async function renderPanel(env, token, guest, request) {
-	const hasKV = !!env.KV;
-	const [savedSources, template, legacyConfig, rawSettings] = await Promise.all([
+async function readSettings(env) {
+	const settings = JSON.parse(await readKV(env, 'CONFIG.json', '{}'));
+	if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('CONFIG.json 格式错误');
+	return settings;
+}
+
+async function readWorkspace(env) {
+	const [sources, template, legacyConfig, settings] = await Promise.all([
 		readKV(env, 'LINK.txt', null),
 		readKV(env, 'clash-template.yaml', ''),
 		readKV(env, 'clash-config.yaml', ''),
-		readKV(env, 'CONFIG.json', '{}')
+		readSettings(env)
 	]);
-	const activeTemplate = template || legacyConfig || DEFAULT_CONFIG;
-	const settings = parseJSON(rawSettings, {}) || {};
+	return { sources, activeTemplate: template || legacyConfig || DEFAULT_CONFIG, settings };
+}
+
+function renderPanel(env, token, guest, request, workspace) {
+	const hasKV = !!env.KV;
+	const { sources: savedSources, activeTemplate, settings } = workspace;
 	let sources = savedSources ?? '';
 	let preferences = normalizePreferences({
 		...settings,
@@ -152,7 +173,7 @@ async function renderPanel(env, token, guest, request) {
 	let configError = '';
 	try {
 		sources = savedSources ?? sourcesFromConfig(activeTemplate);
-		preferences = storedPreferences(rawSettings, activeTemplate, sources);
+		preferences = storedPreferences(settings, activeTemplate, sources);
 		config = buildClashConfig(sources, activeTemplate, preferences);
 	} catch (error) {
 		configError = error.message || '配置生成失败';
@@ -180,19 +201,14 @@ async function renderPanel(env, token, guest, request) {
 
 async function readKV(env, key, fallback) {
 	if (!env.KV) return fallback;
-	try { return await env.KV.get(key) ?? fallback; } catch (_) { return fallback; }
+	return await env.KV.get(key) ?? fallback;
 }
 
 function jsonResponse(value, status = 200) {
 	return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
 }
 
-function parseJSON(value, fallback) {
-	try { return JSON.parse(value); } catch (_) { return fallback; }
-}
-
-function storedPreferences(value, template, source) {
-	const settings = parseJSON(value, {}) || {};
+function storedPreferences(settings, template, source) {
 	const ruleProviders = Object.prototype.hasOwnProperty.call(settings, 'ruleProviders') ? settings.ruleProviders : extractYAMLSection(template, 'rule-providers');
 	const rules = Object.prototype.hasOwnProperty.call(settings, 'rules') ? settings.rules : extractYAMLSection(template, 'rules');
 	const groups = Array.isArray(settings.groups) && settings.groups.length ? settings.groups.slice() : groupsFromConfig(template, source);
@@ -326,14 +342,15 @@ function normalizeRuleProviders(value) {
 function normalizeRules(value) {
 	if (typeof value === 'string') return normalizeYAMLText(value);
 	if (Array.isArray(value)) {
+		if (!value.length) return '[]';
 		return value.map(item => {
 			if (typeof item === 'string' || typeof item === 'number') return '  - ' + String(item);
 			if (item && typeof item === 'object') {
 				if (item.rule !== undefined) return '  - ' + String(item.rule);
 				if (Array.isArray(item.parts)) return '  - ' + item.parts.map(String).join(',');
 			}
-			return '';
-		}).filter(Boolean).join('\n');
+			throw new Error('规则列表包含无效项');
+		}).join('\n');
 	}
 	return '';
 }
@@ -397,7 +414,7 @@ function stripYAMLComment(value) {
 			if (char === quote) quote = '';
 			continue;
 		}
-		if (char === '"' || char === "'") { quote = char; continue; }
+		if ((char === '"' || char === "'") && (!i || /[\s,[{:]/.test(value[i - 1]))) { quote = char; continue; }
 		if (char === '#' && (i === 0 || /\s/.test(value[i - 1]))) return value.slice(0, i).trimEnd();
 	}
 	return value;
@@ -751,7 +768,7 @@ function extractYAMLSection(config, name) {
 	const start = lines.findIndex(line => line.startsWith(header));
 	if (start < 0) return '';
 	const inline = stripYAMLComment(lines[start].slice(header.length).trim());
-	if (inline) return inline;
+	if (inline && !(name === 'rules' && inline === '[]')) return inline;
 	const body = [];
 	for (let index = start + 1; index < lines.length; index++) {
 		const line = lines[index];
@@ -759,6 +776,7 @@ function extractYAMLSection(config, name) {
 		body.push(line);
 	}
 	while (body.length && !body[body.length - 1].trim()) body.pop();
+	if (inline && !body.some(line => /^\s*#\s*\[disabled\]/i.test(line))) return inline;
 	return body.join('\n');
 }
 
@@ -791,7 +809,54 @@ function staticTemplateConfig(template) {
 	].join('\n');
 }
 
-function buildClashConfig(source, template = DEFAULT_CONFIG, rawPreferences = DEFAULT_PREFERENCES) {
+const CLIENT_PROFILES = {
+	mihomo: {
+		id: 'mihomo',
+		name: 'Mihomo / Clash Verge',
+		shortName: 'Mihomo',
+		description: '主力内核：支持全部 Mihomo / Clash Meta 规则、GEOSITE、DOMAIN-REGEX、mrs 规则集及 REJECT-DROP / PASS 动作',
+		unsupportedTypes: [],
+		unsupportedActions: [],
+		unsupportedProviderFormats: []
+	},
+	clash: {
+		id: 'clash',
+		name: 'Clash Classic / Premium',
+		shortName: 'Clash Classic',
+		description: '传统 Clash 内核：不支持 GEOSITE、DOMAIN-REGEX、PROCESS-PATH、IP-ASN、NETWORK、UID、REJECT-DROP、PASS 及 mrs 规则集',
+		unsupportedTypes: ['GEOSITE', 'DOMAIN-REGEX', 'PROCESS-PATH', 'IP-ASN', 'IN-PORT', 'NETWORK', 'UID', 'SUB-RULE'],
+		unsupportedActions: ['REJECT-DROP', 'PASS'],
+		unsupportedProviderFormats: ['mrs']
+	}
+};
+
+const RULE_TYPE_SPECS = [
+	{ type: 'DOMAIN-SUFFIX', category: 'domain', label: '域名后缀', valueLabel: '域名后缀', placeholder: 'example.com', needsValue: true, supportsNoResolve: false, clients: ['mihomo', 'clash'], hint: '匹配该域名及其所有子域名' },
+	{ type: 'DOMAIN', category: 'domain', label: '精确域名', valueLabel: '完整域名', placeholder: 'api.example.com', needsValue: true, supportsNoResolve: false, clients: ['mihomo', 'clash'], hint: '仅匹配完全一致的主机名' },
+	{ type: 'DOMAIN-KEYWORD', category: 'domain', label: '域名关键字', valueLabel: '关键字', placeholder: 'google', needsValue: true, supportsNoResolve: false, clients: ['mihomo', 'clash'], hint: '域名包含该关键字即命中' },
+	{ type: 'DOMAIN-REGEX', category: 'domain', label: '域名正则', valueLabel: '正则表达式', placeholder: '^ad\\..*\\.example\\.com$', needsValue: true, supportsNoResolve: false, clients: ['mihomo'], hint: '仅 Mihomo 支持的域名正则匹配' },
+	{ type: 'RULE-SET', category: 'ruleset', label: 'Rule Provider', valueLabel: '规则集名称', placeholder: 'china', needsValue: true, supportsNoResolve: true, clients: ['mihomo', 'clash'], hint: '引用下方定义的 Rule Provider（mrs 格式仅 Mihomo 支持）' },
+	{ type: 'GEOSITE', category: 'ruleset', label: 'GeoSite 分组', valueLabel: 'GeoSite 标签', placeholder: 'cn / geolocation-!cn', needsValue: true, supportsNoResolve: false, clients: ['mihomo'], hint: '仅 Mihomo 支持的内置 GeoSite 数据库分类' },
+	{ type: 'GEOIP', category: 'ip', label: 'GeoIP 国家/地区', valueLabel: '国家代码', placeholder: 'CN / LAN', needsValue: true, supportsNoResolve: true, clients: ['mihomo', 'clash'], hint: '按目标 IP 所属地区匹配，建议非直连域名配合 no-resolve' },
+	{ type: 'IP-CIDR', category: 'ip', label: 'IPv4 网段', valueLabel: 'IPv4 CIDR', placeholder: '192.168.0.0/16', needsValue: true, supportsNoResolve: true, clients: ['mihomo', 'clash'], hint: '匹配 IPv4 地址段，格式为 x.x.x.x/掩码' },
+	{ type: 'IP-CIDR6', category: 'ip', label: 'IPv6 网段', valueLabel: 'IPv6 CIDR', placeholder: 'fc00::/7', needsValue: true, supportsNoResolve: true, clients: ['mihomo', 'clash'], hint: '匹配 IPv6 地址段，格式为前缀/掩码' },
+	{ type: 'IP-ASN', category: 'ip', label: 'IP ASN', valueLabel: '自治系统号', placeholder: '13335', needsValue: true, supportsNoResolve: true, clients: ['mihomo'], hint: '仅 Mihomo 支持按自治系统编号匹配' },
+	{ type: 'PROCESS-NAME', category: 'process', label: '进程名称', valueLabel: '进程名', placeholder: 'curl / chrome.exe', needsValue: true, supportsNoResolve: false, clients: ['mihomo', 'clash'], hint: '按本机发起连接的进程名匹配' },
+	{ type: 'PROCESS-PATH', category: 'process', label: '进程路径', valueLabel: '可执行文件路径', placeholder: '/usr/bin/curl', needsValue: true, supportsNoResolve: false, clients: ['mihomo'], hint: '仅 Mihomo 支持按完整可执行文件路径匹配' },
+	{ type: 'DST-PORT', category: 'port', label: '目标端口', valueLabel: '端口或范围', placeholder: '443 / 8000-9000', needsValue: true, supportsNoResolve: false, clients: ['mihomo', 'clash'], hint: '匹配目标端口，支持单端口或范围' },
+	{ type: 'SRC-PORT', category: 'port', label: '源端口', valueLabel: '端口或范围', placeholder: '7890', needsValue: true, supportsNoResolve: false, clients: ['mihomo', 'clash'], hint: '匹配本地源端口' },
+	{ type: 'NETWORK', category: 'port', label: '传输协议', valueLabel: 'tcp / udp', placeholder: 'udp', needsValue: true, supportsNoResolve: false, clients: ['mihomo'], hint: '仅 Mihomo 支持按 tcp / udp 协议分流' },
+	{ type: 'MATCH', category: 'fallback', label: '兜底规则 (MATCH)', valueLabel: '无需内容', placeholder: '', needsValue: false, supportsNoResolve: false, clients: ['mihomo', 'clash'], hint: '必须放在规则列表末尾，命中所有未匹配的流量' }
+];
+
+/** @param {Partial<ReturnType<typeof normalizePreferences>>} [rawPreferences] */
+function buildClashConfig(source, template = DEFAULT_CONFIG, rawPreferences = DEFAULT_PREFERENCES, options = {}) {
+	return buildClashConfigWithReport(source, template, rawPreferences, options).config;
+}
+
+/** @param {Partial<ReturnType<typeof normalizePreferences>>} [rawPreferences] */
+function buildClashConfigWithReport(source, template = DEFAULT_CONFIG, rawPreferences = DEFAULT_PREFERENCES, options = {}) {
+	const targetClient = String(options?.client || 'mihomo').toLowerCase() === 'clash' ? 'clash' : 'mihomo';
 	const preferences = normalizePreferences(rawPreferences);
 	const activeSource = source == null ? sourcesFromConfig(template) : source;
 	const input = normalizeInput(parseInput(activeSource));
@@ -848,14 +913,32 @@ function buildClashConfig(source, template = DEFAULT_CONFIG, rawPreferences = DE
 	const hasConfiguredRules = rawPreferences && typeof rawPreferences === 'object' && String(preferences.rules || '').trim();
 	const ruleProviders = hasConfiguredRuleProviders ? preferences.ruleProviders : extractYAMLSection(template, 'rule-providers');
 	const providerMap = policyProviders(ruleProviders);
-	if (ruleProviders) output += '\nrule-providers:\n' + indentYAMLSection(ruleProviders, 2) + '\n';
+	for (const [name, provider] of Object.entries(providerMap)) {
+		if (provider.type === 'http' && !/^https?:\/\/[^\s/]+(?:\/\S*)?$/i.test(provider.url || '')) {
+			throw new Error('Rule Provider 缺少有效的 HTTP(S) URL：' + name);
+		}
+	}
 	let rules = hasConfiguredRules ? preferences.rules : extractYAMLSection(template, 'rules');
 	const primaryGroup = groups[0] ? groups[0].name : 'Proxy';
 	if (!rules) rules = '  - GEOIP,LAN,DIRECT\n  - GEOIP,CN,DIRECT\n  - MATCH,' + primaryGroup;
 	else if (primaryGroup !== 'Proxy' && !hasConfiguredRules && template === DEFAULT_CONFIG) rules = rules.replace(/,Proxy(\s*)$/gm, ',' + primaryGroup + '$1');
 	validateRuleTargets(rules, groups, nodeNames, providerMap);
-	output += '\nrules:\n' + indentYAMLSection(rules, 2) + '\n';
-	return output;
+	const compiled = compileRulesForClient(rules, providerMap, parsed, targetClient);
+	let activeRuleProvidersText = ruleProviders;
+	if (targetClient === 'clash' && compiled.excludedProviders.size && ruleProviders) {
+		const keptProviders = Object.create(null);
+		for (const [k, v] of Object.entries(providerMap)) {
+			if (!compiled.excludedProviders.has(k)) keptProviders[k] = v;
+		}
+		activeRuleProvidersText = Object.keys(keptProviders).length ? objectToYAML(keptProviders, 2).trimEnd() : '';
+	}
+	if (activeRuleProvidersText) output += '\nrule-providers:\n' + indentYAMLSection(activeRuleProvidersText, 2) + '\n';
+	if (!compiled.stats.included) {
+		output += '\nrules: []\n' + (compiled.rulesText ? indentYAMLSection(compiled.rulesText, 2) + '\n' : '');
+	} else {
+		output += '\nrules:\n' + indentYAMLSection(compiled.rulesText, 2) + '\n';
+	}
+	return { config: output, warnings: compiled.warnings, stats: compiled.stats, client: targetClient };
 }
 
 function proxyProviderNames(parsed) {
@@ -943,6 +1026,195 @@ function policyProviders(text) {
 	return map;
 }
 
+function parseRuleCommentMeta(comment) {
+	const raw = String(comment || '');
+	const match = raw.match(/@clients=([a-z0-9_-]+(?:\s*,\s*[a-z0-9_-]+)*)/i);
+	let clients = ['mihomo', 'clash'];
+	if (match) {
+		const list = match[1].split(',').map(s => s.trim().toLowerCase());
+		if (list.some(c => !['mihomo', 'clash'].includes(c))) throw new Error('规则客户端范围无效：' + match[1]);
+		clients = Array.from(new Set(list));
+	}
+	const note = (match ? raw.replace(match[0], '') : raw).replace(/^\s*#\s*/, '').trim();
+	if (/@clients=/i.test(note)) throw new Error('规则客户端范围缺失或重复');
+	return { note, clients };
+}
+
+function buildRuleComment(rule) {
+	if (!rule || rule.mode === 'comment') return '';
+	const clients = Array.isArray(rule.clients) && rule.clients.length
+		? Array.from(new Set(rule.clients.filter(c => c === 'mihomo' || c === 'clash')))
+		: ['mihomo', 'clash'];
+	const activeClients = clients.length ? clients : ['mihomo', 'clash'];
+	const isAll = activeClients.includes('mihomo') && activeClients.includes('clash');
+	const note = String(rule.note !== undefined ? rule.note : parseRuleCommentMeta(rule.comment).note).replace(/[\r\n]/g, ' ').trim();
+	if (!note && isAll) return '';
+	const parts = [];
+	if (note) parts.push(note);
+	if (!isAll) parts.push('@clients=' + activeClients.join(','));
+	return ' # ' + parts.join(' ');
+}
+
+function quoteRuleLine(line) {
+	return /\s#|:\s|["'\n\r]/.test(line) ? scalar(line) : line;
+}
+
+function domainPattern(value) {
+	// Mihomo accepts leading inline flags that JavaScript expects separately.
+	const flags = value.match(/^\(\?([imsU]+)\)/);
+	return flags ? new RegExp(value.slice(flags[0].length), flags[1].replace(/U/g, '')) : new RegExp(value);
+}
+
+function validateRuleFormat(rule) {
+	if (!rule || rule.mode === 'comment') return [];
+	const issues = [];
+	const type = String(rule.type || '').toUpperCase();
+	const val = String(rule.value || '').trim();
+	if (type !== 'MATCH' && !val) {
+		issues.push({ level: 'error', message: '缺少匹配内容' });
+		return issues;
+	}
+	if (type === 'MATCH' && val) {
+		issues.push({ level: 'error', message: 'MATCH 不应包含匹配内容' });
+	}
+	if (['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD'].includes(type) && val.includes(',')) {
+		issues.push({ level: 'error', message: '域名匹配内容不能包含逗号' });
+	}
+	if (type === 'DOMAIN' || type === 'DOMAIN-SUFFIX') {
+		if (/^https?:\/\//i.test(val) || val.includes('/')) {
+			issues.push({ level: 'error', message: '域名规则不应包含协议头或路径（请只填域名）' });
+		} else if (/\s/.test(val)) {
+			issues.push({ level: 'error', message: '域名不能包含空格' });
+		} else if (!val.includes('.') && val !== 'localhost') {
+			issues.push({ level: 'warn', message: '域名通常应包含点号（如 example.com）' });
+		}
+	} else if (type === 'DOMAIN-REGEX') {
+		try { domainPattern(val); } catch (_) { issues.push({ level: 'error', message: '正则表达式语法无效' }); }
+	} else if (type === 'IP-CIDR') {
+		if (!/^(\d{1,3}\.){3}\d{1,3}\/(\d|[12]\d|3[0-2])$/.test(val)) {
+			issues.push({ level: 'error', message: 'IP-CIDR 格式应为 IPv4/掩码（如 192.168.0.0/16）' });
+		} else {
+			const octets = val.split('/')[0].split('.').map(Number);
+			if (octets.some(n => n < 0 || n > 255)) issues.push({ level: 'error', message: 'IPv4 地址段数值超出 0-255 范围' });
+		}
+	} else if (type === 'IP-CIDR6') {
+		const prefix = val.match(/^([a-f\d:.]+)\/(\d{1,2}|1[01]\d|12[0-8])$/i);
+		try {
+			if (!prefix) throw new Error();
+			new URL('http://[' + prefix[1] + ']/');
+		} catch {
+			issues.push({ level: 'error', message: 'IP-CIDR6 格式应包含冒号与 /0-128 掩码' });
+		}
+	} else if (type === 'IP-ASN') {
+		if (!/^\d+$/.test(val)) issues.push({ level: 'error', message: 'IP-ASN 应为纯数字 ASN 编号' });
+	} else if (type === 'DST-PORT' || type === 'SRC-PORT' || type === 'IN-PORT') {
+		const validPort = val.split('/').every(seg => {
+			const [start, end = start] = seg.split('-').map(Number);
+			return /^\d{1,5}(?:-\d{1,5})?$/.test(seg.trim()) && start >= 1 && start <= end && end <= 65535;
+		});
+		if (!validPort) issues.push({ level: 'error', message: '端口应为 1-65535 的数字或范围（如 443 或 8000-9000）' });
+	} else if (type === 'NETWORK') {
+		if (!/^(tcp|udp)$/i.test(val)) issues.push({ level: 'error', message: 'NETWORK 应为 tcp 或 udp' });
+	}
+	const spec = RULE_TYPE_SPECS.find(s => s.type === type);
+	if (rule.noResolve && spec && !spec.supportsNoResolve) {
+		issues.push({ level: 'warn', message: type + ' 通常不使用 no-resolve' });
+	}
+	return issues;
+}
+
+function ruleCompatibilityIssues(rule, providerMap, clientId) {
+	if (!rule || rule.mode === 'comment') return [];
+	const profile = CLIENT_PROFILES[clientId];
+	if (!profile) return [];
+	const allowed = Array.isArray(rule.clients) && rule.clients.length ? rule.clients : ['mihomo', 'clash'];
+	if (!allowed.includes(clientId)) return [];
+	const reasons = [];
+	if (profile.unsupportedTypes.includes(rule.type)) {
+		reasons.push(profile.shortName + ' 不支持规则类型 ' + rule.type);
+	}
+	if (profile.unsupportedActions.includes(rule.target)) {
+		reasons.push(profile.shortName + ' 不支持动作 ' + rule.target);
+	}
+	if (rule.type === 'RULE-SET' && providerMap && Object.prototype.hasOwnProperty.call(providerMap, rule.value)) {
+		const prov = providerMap[rule.value];
+		const fmt = String(prov && (prov.format || (prov.fields && prov.fields.format)) || '').toLowerCase();
+		if (fmt && profile.unsupportedProviderFormats.includes(fmt)) {
+			reasons.push(profile.shortName + ' 不支持 ' + fmt + ' 格式的 Rule Provider (' + rule.value + ')');
+		}
+	}
+	return reasons;
+}
+
+function compileRulesForClient(rulesText, providerMap, parsed, targetClient) {
+	const rows = readRules(rulesText);
+	const warnings = [];
+	const excludedProviders = new Set();
+	// Providers are loaded independently of the rules that reference them.
+	for (const [name, provider] of Object.entries(providerMap)) {
+		if (CLIENT_PROFILES[targetClient].unsupportedProviderFormats.includes(String(provider.format || '').toLowerCase())) {
+			excludedProviders.add(name);
+		}
+	}
+	const stats = { total: 0, enabled: 0, disabled: 0, included: 0, omittedByClient: 0, omittedIncompatible: 0 };
+	const hasCustomScopeOrDisabled = rows.some(r => (r.mode === 'form' && r.enabled === false) || (r.mode === 'form' && Array.isArray(r.clients) && (!r.clients.includes('mihomo') || !r.clients.includes('clash'))));
+	if (targetClient === 'mihomo' && !hasCustomScopeOrDisabled) {
+		stats.total = rows.filter(r => r.mode === 'form').length;
+		stats.enabled = stats.total;
+		stats.included = stats.total;
+		return { rulesText: rows.length ? rulesText : '', warnings, excludedProviders, stats };
+	}
+	const outputLines = [];
+	rows.forEach((row, index) => {
+		if (row.mode === 'comment') {
+			outputLines.push('  ' + row.raw);
+			return;
+		}
+		stats.total++;
+		if (row.enabled === false) {
+			stats.disabled++;
+			const line = row.type + ',' + (row.type === 'MATCH' ? '' : row.value + ',') + row.target + (row.noResolve ? ',no-resolve' : '');
+			outputLines.push('  # [disabled] ' + quoteRuleLine(line) + buildRuleComment(row));
+			return;
+		}
+		stats.enabled++;
+		const allowed = Array.isArray(row.clients) && row.clients.length ? row.clients : ['mihomo', 'clash'];
+		if (!allowed.includes(targetClient)) {
+			stats.omittedByClient++;
+			return;
+		}
+		const compatReasons = ruleCompatibilityIssues(row, providerMap, targetClient);
+		if (compatReasons.length) {
+			stats.omittedIncompatible++;
+			warnings.push({
+				rowIndex: index,
+				rule: row.type + ',' + (row.value || '') + ',' + row.target,
+				message: '第 ' + (index + 1) + ' 行已略过：' + compatReasons.join('；')
+			});
+			outputLines.push('  # [incompatible:' + targetClient + '] ' + row.type + ',' + (row.type === 'MATCH' ? '' : row.value + ',') + row.target);
+			return;
+		}
+		stats.included++;
+		const line = row.type + ',' + (row.type === 'MATCH' ? '' : row.value + ',') + row.target + (row.noResolve ? ',no-resolve' : '');
+		outputLines.push('  - ' + quoteRuleLine(line) + buildRuleComment(row));
+	});
+	if (targetClient === 'clash' && parsed && Array.isArray(parsed.nodes)) {
+		const metaProtos = new Set();
+		for (const item of parsed.nodes) {
+			const raw = typeof item.node === 'string' ? item.node.split('://')[0].toLowerCase() : String(item.node?.type || '').toLowerCase();
+			if (['vless', 'hysteria2', 'hy2', 'tuic', 'anytls', 'wireguard', 'wg'].includes(raw)) metaProtos.add(raw);
+		}
+		if (metaProtos.size) {
+			warnings.push({
+				rowIndex: -1,
+				rule: '',
+				message: '节点中包含 Clash Classic 不支持的 Mihomo 协议（' + Array.from(metaProtos).join(', ') + '），建议切换为 Mihomo / Clash Verge'
+			});
+		}
+	}
+	return { rulesText: outputLines.join('\n'), warnings, excludedProviders, stats };
+}
+
 function ruleParts(text) {
 	const parts = text.split(',').map(part => part.trim());
 	const noResolve = parts.at(-1).toLowerCase() === 'no-resolve';
@@ -954,18 +1226,38 @@ function ruleParts(text) {
 	return { type, value, target, noResolve };
 }
 
+/** @typedef {{mode:'comment', raw:string, type:string, enabled:false} | {mode:'form', type:string, value:string, target:string, noResolve:boolean, enabled:boolean, note:string, comment:string, clients:string[]}} RuleRow */
+/** @returns {RuleRow[]} */
 function readRules(text, paste = false) {
 	const body = String(text || '').trim();
 	if (!body) return [];
 	const flow = body.startsWith('[');
 	const lines = flow ? parseYAMLScalar(body) : String(text).split('\n');
+	/** @type {RuleRow[]} */
 	const rows = [];
 	let margin;
 	for (const line of lines) {
 		if (typeof line !== 'string') throw new Error('规则必须是字符串');
 		const clean = line.trim();
 		if (!clean) continue;
-		if (clean.startsWith('#')) { rows.push({ mode: 'comment', raw: clean, type: '注释' }); continue; }
+		if (clean.startsWith('#')) {
+			const disabledMatch = clean.match(/^#\s*\[disabled\]\s+(.+)$/i);
+			if (disabledMatch) {
+				try {
+					const inner = disabledMatch[1].trim().replace(/^-\s+/, '');
+					const scalarText = stripYAMLComment(inner);
+					const item = parseYAMLScalar(scalarText);
+					if (typeof item === 'string' && !splitYAMLPair(scalarText, true)) {
+						const comment = inner.slice(scalarText.length);
+						const meta = parseRuleCommentMeta(comment);
+						rows.push({ ...ruleParts(item), comment, note: meta.note, clients: meta.clients, enabled: false, mode: 'form' });
+						continue;
+					}
+				} catch (_) {}
+			}
+			rows.push({ mode: 'comment', raw: clean, type: '注释', enabled: false });
+			continue;
+		}
 		const yaml = /^-\s+/.test(clean);
 		if (!flow && !paste) {
 			margin ??= line.search(/\S/);
@@ -976,19 +1268,23 @@ function readRules(text, paste = false) {
 		const scalarText = flow ? raw : stripYAMLComment(raw);
 		const item = flow ? raw : parseYAMLScalar(scalarText);
 		if (typeof item !== 'string' || (!flow && splitYAMLPair(scalarText, true))) throw new Error('规则格式错误：' + clean);
-		rows.push({ ...ruleParts(item), comment: raw.slice(scalarText.length), mode: 'form' });
+		const comment = raw.slice(scalarText.length);
+		const meta = parseRuleCommentMeta(comment);
+		rows.push({ ...ruleParts(item), comment, note: meta.note, clients: meta.clients, enabled: true, mode: 'form' });
 	}
 	return rows;
 }
 
 function ruleTargets(rules) {
-	return new Set(readRules(rules).map(rule => rule.target).filter(Boolean));
+	return new Set(readRules(rules).flatMap(rule => rule.mode === 'form' ? [rule.target] : []));
 }
 
 function validateRuleTargets(rules, groups, nodeNames, providers) {
 	const validTargets = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', ...groups.map(group => group.name), ...nodeNames]);
-	for (const rule of readRules(rules)) {
-		if (rule.mode === 'comment') continue;
+	for (const [index, rule] of readRules(rules).entries()) {
+		if (rule.mode === 'comment' || rule.enabled === false) continue;
+		const error = validateRuleFormat(rule).find(issue => issue.level === 'error');
+		if (error) throw new Error('第 ' + (index + 1) + ' 行 ' + rule.type + '：' + error.message);
 		if (!validTargets.has(rule.target)) throw new Error('规则引用了不存在的代理组或节点：' + rule.target);
 		if (rule.type === 'RULE-SET' && !Object.hasOwn(providers, rule.value)) throw new Error('规则引用了不存在的 Rule Provider：' + rule.value);
 	}
@@ -1796,45 +2092,101 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
 }
 .drag-handle:active { cursor: grabbing; }
 .drag-over { border-color: var(--cyan) !important; box-shadow: 0 0 0 2px rgba(6, 182, 212, .16); }
-#policies { margin-bottom:20px; padding:14px; font-size:13px; color:var(--text-muted); }
-#policies [hidden] { display:none!important }
-.policy-tools,.policy-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:10px }
-#policies button:not(.btn),#policies select,#policies input:not([type=checkbox]) { border:1px solid var(--border); background:var(--bg-input); border-radius:7px; padding:6px 8px; min-width:0; color:var(--text); font:inherit; height:33px }
-#policies button:not(.btn) { color:var(--text-muted); cursor:pointer }
+#policies { margin-bottom:20px; padding:18px; font-size:13px; color:var(--text-muted); }
+[hidden] { display:none!important }
+.policy-tools,.policy-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px }
+#policies button:not(.btn),#policies select,#policies input:not([type=checkbox]) { border:1px solid var(--border); background:var(--bg-input); border-radius:7px; padding:5px 9px; min-width:0; color:var(--text); font:inherit; height:34px }
+#policies button:not(.btn) { color:var(--text-muted); cursor:pointer; transition:all .15s ease }
 #policies button:disabled { opacity:.42; cursor:default }
 #policies button:not(:disabled):hover,#policies button[aria-pressed=true],#policies button[aria-expanded=true] { color:var(--cyan); background:rgba(6,182,212,.12); border-color:var(--cyan) }
 #policies button.policy-delete {color:var(--rose)}
+#policies button.policy-delete:not(:disabled):hover {color:#fff; background:rgba(244,63,94,.22); border-color:var(--rose)}
 #policies b { color:var(--teal) }
-#policies input:focus,#policies select:focus { outline:1px solid var(--cyan) }
-#policyQuery { flex:1 1 170px }
-#policySummary { margin-left:auto }
-#policyScroll { overflow:auto; max-height:58vh; overscroll-behavior:contain; overflow-anchor:none }
+#policies input:focus,#policies select:focus { outline:1px solid var(--cyan); border-color:var(--cyan) }
+#policyQuery { flex:1 1 220px }
+#policySummary { font-size:12px; color:var(--text-muted); white-space:nowrap }
+#policyScroll { overflow:auto; max-height:62vh; overscroll-behavior:contain; overflow-anchor:none; border:1px solid var(--border); border-radius:10px; background:rgba(7,10,18,0.45) }
 #policies table { width:100%; border-spacing:0; font-size:13px }
-#policies th { position:sticky; top:0; z-index:2; text-align:left; background:#172336; font-weight:500 }
-#policies :is(th,td) { padding:6px 4px; border-bottom:1px solid var(--border) }
-#policies td:nth-child(3) {width:100%}
+#policies th { position:sticky; top:0; z-index:2; text-align:left; background:#141e30; font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-hover) }
+#policies :is(th,td) { padding:8px 8px; border-bottom:1px solid var(--border); vertical-align:middle }
+#policies td.col-main { width:100% }
 #policies tr:hover,#policies tr:has(td:first-child input:checked) { background:rgba(6,182,212,.06) }
-#policies tr.drag-over {background:var(--cyan-glow)}
-.policy-fields {display:grid; grid-template-columns: minmax(128px,1fr) minmax(135px,2fr) minmax(100px,1fr); align-items:center; gap:6px}
-.policy-comment {grid-column:1/-1; overflow-wrap:anywhere}
-.policy-actions,.drag-handle {flex-wrap:nowrap; white-space:nowrap; margin:0; gap:3px}
-.policy-warning {color:var(--amber)}
+#policies tr.drag-over { background:var(--cyan-glow) }
+#policies tr.rule-row-disabled { opacity:0.62; background:rgba(15,23,42,0.4) }
+#policies tr.rule-row-hit { background:rgba(16,185,129,0.12); box-shadow:inset 3px 0 0 var(--emerald) }
+.policy-fields { display:grid; grid-template-columns: minmax(136px,0.9fr) minmax(180px,2.1fr) minmax(120px,1fr); align-items:center; gap:6px }
+.policy-comment { grid-column:1/-1; overflow-wrap:anywhere; font-size:12px; color:var(--text-dim); font-style:italic }
+.policy-actions,.drag-handle { flex-wrap:nowrap; white-space:nowrap; margin:0; gap:4px }
+.policy-warning { display:block; color:var(--amber); font-size:11px; margin-top:4px }
+.policy-warning.is-error { color:#fb7185 }
+.rule-meta-strip { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:5px }
+.rule-chip { display:inline-flex; align-items:center; gap:4px; padding:1px 7px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); background:rgba(255,255,255,0.04); color:var(--text-muted) }
+.rule-chip.chip-cyan { background:rgba(6,182,212,0.12); border-color:rgba(6,182,212,0.3); color:#67e8f9 }
+.rule-chip.chip-indigo { background:rgba(99,102,241,0.14); border-color:rgba(99,102,241,0.35); color:#a5b4fc }
+.rule-chip.chip-amber { background:rgba(245,158,11,0.14); border-color:rgba(245,158,11,0.35); color:#fcd34d }
+.rule-chip.chip-emerald { background:rgba(16,185,129,0.14); border-color:rgba(16,185,129,0.35); color:#6ee7b7 }
+.rule-chip.chip-rose { background:rgba(244,63,94,0.14); border-color:rgba(244,63,94,0.35); color:#fda4af }
+.rule-chip.chip-slate { background:rgba(148,163,184,0.12); border-color:rgba(148,163,184,0.25); color:#cbd5e1 }
+.rule-toggle { position:relative; display:inline-flex; align-items:center; cursor:pointer }
+.rule-toggle input { position:absolute; opacity:0; width:0; height:0 }
+.rule-toggle-track { width:34px; height:20px; border-radius:999px; background:rgba(148,163,184,0.25); border:1px solid var(--border); position:relative; transition:all .18s ease }
+.rule-toggle-track:after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:#cbd5e1; transition:all .18s ease }
+.rule-toggle input:checked + .rule-toggle-track { background:rgba(16,185,129,0.35); border-color:var(--emerald) }
+.rule-toggle input:checked + .rule-toggle-track:after { left:16px; background:#34d399 }
+.rule-toggle input:focus-visible + .rule-toggle-track { outline:2px solid var(--cyan); outline-offset:2px }
+.rule-header-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding-bottom:14px; margin-bottom:14px; border-bottom:1px solid var(--border) }
+.rule-tabs-left { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.rule-stats-bar { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+.stat-pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; background:rgba(255,255,255,0.04); border:1px solid var(--border); font-size:12px; color:var(--text-muted) }
+.stat-pill.clickable { cursor:pointer }
+.stat-pill.clickable:hover { border-color:var(--cyan); color:#fff }
+.stat-pill.has-warn { background:rgba(245,158,11,0.12); border-color:rgba(245,158,11,0.35); color:#fcd34d }
+.rule-client-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:10px 14px; margin-bottom:12px; border-radius:10px; background:rgba(11,17,32,0.75); border:1px solid var(--border) }
+.rule-notice-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:9px 13px; margin-bottom:10px; border-radius:9px; font-size:12px; border:1px solid var(--border); background:rgba(15,23,42,0.7) }
+.rule-notice-bar.warn { background:rgba(245,158,11,0.1); border-color:rgba(245,158,11,0.35); color:#fde68a }
+.rule-notice-bar.info { background:rgba(6,182,212,0.08); border-color:rgba(6,182,212,0.28); color:#bae6fd }
+.rule-notice-bar.error { background:rgba(244,63,94,0.1); border-color:rgba(244,63,94,0.35); color:#fecdd3 }
+.rule-notice-bar.success { background:rgba(16,185,129,0.1); border-color:rgba(16,185,129,0.35); color:#a7f3d0 }
+.rule-tester-bar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 14px; margin-bottom:12px; border-radius:10px; background:rgba(6,182,212,0.06); border:1px solid rgba(6,182,212,0.24) }
+.rule-tester-result { font-size:12px; color:#e2e8f0; flex:1 1 100%; margin-top:4px }
+.rule-filter-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px }
+.rule-filter-row > select { max-width:210px }
+.policy-batch-bar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 14px; margin-bottom:10px; border-radius:10px; background:linear-gradient(135deg, rgba(6,182,212,0.13), rgba(99,102,241,0.12)); border:1px solid rgba(6,182,212,0.35) }
+.batch-group { display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap }
+.priority-col { display:flex; flex-direction:column; align-items:flex-start; gap:2px }
+.priority-sub { font-size:10px; color:var(--text-dim); padding-left:4px }
+.preset-strip { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px }
+.preset-btn { padding:4px 10px; border-radius:7px; border:1px solid var(--border); background:rgba(255,255,255,0.04); color:var(--text-muted); font-size:12px }
+.preset-btn:hover { border-color:var(--cyan); color:#fff; background:rgba(6,182,212,0.12) }
+.drawer-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px }
+.client-check-group { display:flex; flex-wrap:wrap; gap:10px }
+.client-check-card { flex:1 1 200px; display:flex; align-items:flex-start; gap:9px; padding:10px 12px; border-radius:9px; border:1px solid var(--border); background:rgba(11,17,32,0.75); cursor:pointer }
+.client-check-card:has(input:checked) { border-color:rgba(6,182,212,0.5); background:rgba(6,182,212,0.1) }
+.client-check-card input { margin-top:3px; accent-color:var(--cyan) }
+.yaml-preview-line { padding:8px 12px; border-radius:8px; background:#05080f; border:1px solid var(--border); color:#67e8f9; font-size:12px; overflow-x:auto; white-space:pre }
+.group-manager-list { display:flex; flex-direction:column; gap:10px }
+.group-row-item { background:rgba(11,16,28,0.7); border:1px solid var(--border); border-radius:12px; padding:12px 14px }
+.group-row-head { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.group-row-head input, .group-row-head select { height:34px; padding:0 10px; border-radius:7px; border:1px solid var(--border); background:var(--bg-input); color:var(--text) }
 #policies summary {cursor:pointer; padding:12px 0 0; color:var(--cyan)}
 #policies textarea {margin:8px 0; width:100%; height:230px}
-#policies #pasteInput {height:110px}
+#policies #pasteInput {height:120px}
 @media(max-width:960px){
-  #policies {padding:8px}
+  #policies {padding:10px}
   #policies table,#policies tbody {display:block}
-  #policies tr {display:grid; grid-template-columns:24px 54px minmax(0,1fr); align-items:center; border-bottom:1px solid var(--border)}
-  #policies thead {display:block; position:sticky; top:0; background:#172336; z-index:3}
-  #policies :is(th,td) {border:0; min-width:0}
+  #policies tr {display:grid; grid-template-columns:28px 56px 44px minmax(0,1fr); align-items:center; border-bottom:1px solid var(--border); padding:4px 0}
+  #policies thead {display:block; position:sticky; top:0; background:#141e30; z-index:3}
+  #policies thead tr {grid-template-columns:28px 56px 44px minmax(0,1fr)}
+  #policies :is(th,td) {border:0; min-width:0; padding:5px 4px}
   #policies th:last-child {display:none}
-  #policies td:last-child {grid-column:1/-1}
+  #policies td:last-child {grid-column:1/-1; padding-top:0}
   .policy-actions {justify-content:flex-end; flex-wrap:wrap}
   .policy-fields {grid-template-columns:1fr 1fr}
   .policy-fields>:nth-child(2) {grid-row:2; grid-column:1/-1}
-  #policies .policy-tabs button {padding:4px; font-size:12px}
+  #policies .policy-tabs button {padding:4px 8px; font-size:12px}
   #policySummary {margin:0}
+  .drawer-grid {grid-template-columns:1fr}
+  .rule-filter-row > select {max-width:none; flex:1 1 140px}
 }
 .group-card {
   background: rgba(11, 16, 28, 0.85);
@@ -2206,8 +2558,9 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
   .grid-2, .strategy-grid, .editor-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 768px) {
-  .app-header { padding: 0 16px; height: auto; flex-direction: column; padding: 12px 16px; }
-  .nav-tabs { width: 100%; justify-content: space-around; }
+  .app-header { padding: 12px 14px; height: auto; flex-direction: column; }
+  .nav-tabs { width: 100%; justify-content: flex-start; overflow-x: auto; }
+  .nav-tab { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
   .header-actions { width: 100%; justify-content: space-between; }
   .metrics-grid { grid-template-columns: 1fr; }
   .source-row { grid-template-columns: 24px 64px 1fr auto; }
@@ -2255,6 +2608,11 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
     <a href="#strategy" class="nav-tab" data-page="strategy">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
       <span>生成策略</span>
+    </a>
+    <a href="#rules" class="nav-tab" data-page="rules">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+      <span>规则管理</span>
+      <span class="nav-count" id="navRuleCount">0</span>
     </a>
     <a href="#output" class="nav-tab" data-page="output">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
@@ -2445,6 +2803,13 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
             </div>
             <span style="color:var(--cyan)">→</span>
           </button>
+          <button class="btn" style="justify-content:space-between;padding:12px 16px;height:auto;" onclick="go('rules')">
+            <div style="text-align:left;">
+              <b style="color:#fff;display:block;">管理分流规则与 Rule Provider</b>
+              <small style="color:var(--text-dim)">搜索、筛选、批量编辑、排序优先级与客户端兼容检查</small>
+            </div>
+            <span style="color:var(--cyan)">→</span>
+          </button>
           <button class="btn" style="justify-content:space-between;padding:12px 16px;height:auto;" onclick="go('output');refreshPreview()">
             <div style="text-align:left;">
               <b style="color:#fff;display:block;">查看实时 YAML 输出</b>
@@ -2573,37 +2938,29 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
       </div>
     </div>
 
-    <section class="card" id="policies">
-      <div class="policy-tools policy-tabs">
-        <button id="groupTab" onclick="changeTab('group')">代理组 <b id="groupCount"></b></button>
-        <button id="providerTab" onclick="changeTab('provider')">Rule Provider <b id="providerCount"></b></button>
-        <button id="ruleTab" onclick="changeTab('rule')">分流规则 <b id="ruleCount"></b></button>
+    <!-- Proxy Group Manager on Strategy Page -->
+    <div class="card" id="groupManagerCard" style="margin-bottom:20px;">
+      <div class="card-header">
+        <div>
+          <h3>代理组管理 (proxy-groups) <span class="badge badge-teal" id="groupManagerCount">0</span></h3>
+          <p>管理策略分组、测速参数、引用关系及可用节点来源；修改后自动同步至规则策略选项</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" onclick="go('rules')">管理分流规则 →</button>
+          <button class="btn btn-primary btn-sm" onclick="insertGroupDirect()">＋ 新增代理组</button>
+        </div>
       </div>
-      <div class="policy-tools">
-        <input type="search" id="policyQuery" placeholder="搜索名称、内容或策略" oninput="filterPolicies()">
-        <select id="policyType" aria-label="分类" onchange="filterPolicies()"></select>
-        <button class="btn btn-primary btn-sm" onclick="insertPolicy()">＋ 新增</button>
-        <button id="pasteToggle" onclick="el('pasteBox').hidden=!el('pasteBox').hidden">粘贴导入</button>
-        <button id="policyUndo" onclick="undoPolicy()">撤销</button>
-        <span id="policySummary"></span><button id="policyPrev" onclick="shiftPage(-1)">上一页</button><button id="policyNext" onclick="shiftPage(1)">下一页</button>
+      <div class="card-body">
+        <div id="groupManagerRows" class="group-manager-list"></div>
       </div>
-      <div id="pasteBox" hidden><textarea class="code-box" id="pasteInput" placeholder="每行一条，支持 YAML 列表。自动跳过重复规则，插入 MATCH 前。"></textarea><button onclick="pasteRules()">确认导入</button></div>
-      <div id="policyBatch" class="policy-tools" hidden>
-        <b id="policyPicked"></b><span id="policyRoute"><input id="batchTarget" list="rulePolicyOptions" placeholder="目标策略"><button onclick="batchTarget()">修改策略</button></span>
-        <button class="policy-delete" onclick="deleteRows()">批量删除</button><button onclick="selectRows(false)">取消选择</button>
-      </div>
-      <datalist id="rulePolicyOptions"></datalist><datalist id="ruleProviderOptions"></datalist>
-      <div id="policyScroll"><table><thead><tr><th><input type="checkbox" id="policyAll" aria-label="全选所有筛选结果" title="全选所有筛选结果（含其他页）" onchange="selectRows(this.checked)"></th><th>顺序</th><th id="policyHeading"></th><th>操作</th></tr></thead><tbody id="policyRows"></tbody></table></div>
-      <details id="ruleYaml"><summary>编辑分流规则 YAML</summary><textarea class="code-box mono" id="rulesEditor" spellcheck="false"></textarea></details>
-      <details id="providerYaml"><summary>编辑 Rule Provider YAML</summary><textarea class="code-box mono" id="ruleProvidersEditor" spellcheck="false"></textarea></details>
-    </section>
+    </div>
 
     <!-- Template Section -->
     <details class="card" style="margin-bottom:20px;">
       <summary class="card-header" style="cursor:pointer;">
         <div>
           <h3>高级：基础 YAML 模板 (clash-template.yaml)</h3>
-          <p>规则和 Rule Provider 与上方 YAML 双向同步。代理组支持直接编辑。替换节点或完整配置请使用导入。</p>
+          <p>规则和 Rule Provider 与规则管理页面双向同步。代理组支持直接编辑。替换节点或完整配置请使用导入。</p>
         </div>
         <button class="btn btn-sm" onclick="event.preventDefault();resetTemplate()">恢复推荐默认值</button>
       </summary>
@@ -2611,6 +2968,165 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
         <textarea class="code-box" id="templateEditor" spellcheck="false" style="height:360px;border-radius:0;"></textarea>
       </div>
     </details>
+  </section>
+
+  <!-- PAGE 3B: 规则管理 RULES -->
+  <section class="view-page" data-page="rules">
+    <section class="card" id="policies">
+      <div class="rule-header-bar">
+        <div class="rule-tabs-left policy-tabs">
+          <button id="ruleTab" onclick="changeTab('rule')">分流规则 <b id="ruleCount"></b></button>
+          <button id="providerTab" onclick="changeTab('provider')">Rule Provider <b id="providerCount"></b></button>
+          <button id="groupTab" hidden onclick="changeTab('group')">代理组 <b id="groupCount"></b></button>
+        </div>
+        <div class="rule-stats-bar" id="ruleStatsBar">
+          <span class="stat-pill" id="statRuleEnabled">已启用 <b>0</b></span>
+          <span class="stat-pill" id="statRuleDisabled">已禁用 <b>0</b></span>
+          <span class="stat-pill clickable" id="statRuleWarn" onclick="filterToIssues()" title="点击仅查看存在警告或冲突的规则">异常 <b>0</b></span>
+          <button type="button" onclick="go('strategy')" title="前往生成策略管理代理组">管理代理组 ↗</button>
+        </div>
+      </div>
+
+      <div class="rule-client-bar" id="clientCompatBar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label for="clientTargetSelect" style="font-size:12px;font-weight:700;color:var(--text-muted);">目标客户端兼容检查</label>
+          <select id="clientTargetSelect" onchange="changeClientTarget(this.value)">
+            <option value="all">全部已支持 (Mihomo + Clash)</option>
+            <option value="mihomo">Mihomo / Clash Verge (主力全功能)</option>
+            <option value="clash">Clash Classic / Premium (兼容检查)</option>
+          </select>
+          <button type="button" onclick="openClientSupportModal()">支持矩阵说明</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="ruleTesterToggle" onclick="toggleRuleTester()">规则命中检测</button>
+          <button type="button" onclick="jumpToMatchRule()" id="jumpMatchBtn" title="快速定位到末尾 MATCH 规则">跳至 MATCH</button>
+        </div>
+      </div>
+
+      <div id="clientCompatBanner" class="rule-notice-bar warn" role="status" hidden></div>
+
+      <div id="ruleTesterBar" class="rule-tester-bar" hidden>
+        <input type="text" id="ruleTestInput" style="flex:1 1 240px" placeholder="输入域名或 IP 测试规则匹配（如 api.example.com 或 192.168.1.10）" onkeydown="if(event.key==='Enter'){event.preventDefault();runRuleMatchTest();}">
+        <button type="button" class="btn btn-primary btn-sm" onclick="runRuleMatchTest()">测试命中</button>
+        <button type="button" onclick="clearRuleMatchTest()">清除高亮</button>
+        <div id="ruleTesterResult" class="rule-tester-result"></div>
+      </div>
+
+      <div class="policy-tools">
+        <input type="search" id="policyQuery" placeholder="搜索规则内容、备注、类型或策略… (按 / 聚焦)" aria-label="搜索规则或配置" oninput="filterPolicies()">
+        <button type="button" class="btn btn-primary btn-sm" id="addPolicyBtn" onclick="openPrimaryAdd()">＋ 新增规则</button>
+        <button type="button" id="pasteToggle" onclick="togglePasteBox()">粘贴导入</button>
+        <button type="button" id="policyUndo" onclick="undoPolicy()">撤销</button>
+        <span id="policySummary"></span>
+        <select id="policyPageSize" aria-label="每页条数" onchange="changePageSize(this.value)">
+          <option value="40">40 条/页</option>
+          <option value="80">80 条/页</option>
+          <option value="150">150 条/页</option>
+          <option value="300">300 条/页</option>
+        </select>
+        <button type="button" id="policyPrev" onclick="shiftPage(-1)">上一页</button>
+        <button type="button" id="policyNext" onclick="shiftPage(1)">下一页</button>
+      </div>
+
+      <div class="rule-filter-row" id="ruleFilterRow">
+        <select id="policyType" aria-label="规则类型或分类" onchange="filterPolicies()"></select>
+        <select id="ruleStatusFilter" aria-label="启用状态筛选" onchange="filterPolicies()">
+          <option value="">全部状态</option>
+          <option value="enabled">仅已启用</option>
+          <option value="disabled">仅已禁用</option>
+        </select>
+        <select id="ruleTargetFilter" aria-label="目标策略筛选" onchange="filterPolicies()">
+          <option value="">全部策略</option>
+        </select>
+        <select id="ruleClientFilter" aria-label="适用客户端筛选" onchange="filterPolicies()">
+          <option value="">全部客户端范围</option>
+          <option value="all">Mihomo + Clash 通用</option>
+          <option value="mihomo-only">仅 Mihomo</option>
+          <option value="clash-only">仅 Clash Classic</option>
+          <option value="clash-incompat">含 Clash 兼容问题</option>
+        </select>
+        <select id="ruleSortMode" aria-label="排序方式" onchange="changeSortMode(this.value)">
+          <option value="order">按匹配顺序 (优先级 1→N)</option>
+          <option value="type">按规则类型分组</option>
+          <option value="target">按目标策略分组</option>
+          <option value="status">按启用状态排序</option>
+        </select>
+        <button type="button" id="clearRuleFiltersBtn" hidden onclick="resetRuleFilters()">清空筛选</button>
+      </div>
+
+      <div id="orderNoticeBar" class="rule-notice-bar info" hidden></div>
+
+      <div id="pasteBox" hidden style="margin-bottom:12px;">
+        <textarea class="code-box" id="pasteInput" placeholder="每行一条，支持 Clash YAML 列表（如 - DOMAIN-SUFFIX,example.com,Proxy）。自动跳过重复规则，插入 MATCH 前。"></textarea>
+        <div class="policy-tools" style="margin-top:6px;margin-bottom:4px;">
+          <label for="pasteClientScope" style="font-size:12px;">导入后适用客户端：</label>
+          <select id="pasteClientScope">
+            <option value="all">全部已支持 (Mihomo + Clash)</option>
+            <option value="mihomo">仅 Mihomo / Clash Verge</option>
+            <option value="clash">仅 Clash Classic</option>
+          </select>
+          <button type="button" class="btn btn-primary btn-sm" onclick="pasteRules()">确认导入</button>
+          <button type="button" onclick="el('pasteBox').hidden=true">收起</button>
+        </div>
+      </div>
+
+      <div id="policyBatch" class="policy-batch-bar" hidden>
+        <div class="batch-group">
+          <b id="policyPicked">已选 0</b>
+          <button type="button" onclick="selectCurrentPage(true)">选本页</button>
+          <button type="button" onclick="selectRows(true)">全选筛选结果</button>
+        </div>
+        <div id="policyRoute" class="batch-group">
+          <button type="button" onclick="batchEnable(true)">批量启用</button>
+          <button type="button" onclick="batchEnable(false)">批量禁用</button>
+          <input id="batchTarget" list="rulePolicyOptions" placeholder="目标策略" aria-label="批量目标策略" style="width:130px;">
+          <button type="button" onclick="batchTarget()">改策略</button>
+          <select id="batchClientScope" aria-label="批量修改适用客户端">
+            <option value="all">Mihomo + Clash</option>
+            <option value="mihomo">仅 Mihomo</option>
+            <option value="clash">仅 Clash Classic</option>
+          </select>
+          <button type="button" onclick="batchClients()">改客户端</button>
+          <select id="batchMovePos" aria-label="批量移动位置">
+            <option value="top">置顶 (第 1 行)</option>
+            <option value="before-match">移至 MATCH 前</option>
+          </select>
+          <button type="button" id="batchMoveBtn" onclick="batchMoveSelected()">移动</button>
+        </div>
+        <div class="batch-group" style="margin-left:auto;">
+          <button type="button" class="policy-delete" onclick="requestBatchDelete()">批量删除</button>
+          <button type="button" onclick="selectRows(false)">取消选择</button>
+        </div>
+      </div>
+
+      <div id="batchDeleteConfirm" class="rule-notice-bar error" role="alert" hidden>
+        <span id="batchDeleteConfirmText">确认删除选中规则？</span>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-danger btn-sm" onclick="confirmBatchDelete()">确认删除</button>
+          <button type="button" class="btn btn-sm" onclick="cancelBatchDelete()">取消</button>
+        </div>
+      </div>
+
+      <div id="batchResultBanner" class="rule-notice-bar success" role="status" hidden></div>
+
+      <datalist id="rulePolicyOptions"></datalist><datalist id="ruleProviderOptions"></datalist>
+      <div id="policyScroll">
+        <table>
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="policyAll" aria-label="全选所有筛选结果" title="全选所有筛选结果（含其他页）" onchange="selectRows(this.checked)"></th>
+              <th>优先级</th>
+              <th id="policyStatusCol">启用</th>
+              <th id="policyHeading"></th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="policyRows"></tbody>
+        </table>
+      </div>
+      <details id="ruleYaml"><summary>编辑分流规则 YAML</summary><textarea class="code-box mono" id="rulesEditor" spellcheck="false"></textarea></details>
+      <details id="providerYaml"><summary>编辑 Rule Provider YAML</summary><textarea class="code-box mono" id="ruleProvidersEditor" spellcheck="false"></textarea></details>
+    </section>
   </section>
 
   <!-- PAGE 4: 实时输出 OUTPUT -->
@@ -2621,7 +3137,11 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
           <h3>实时渲染预览 (Live YAML)</h3>
           <p id="previewStatus">已与服务端逻辑完全对齐</p>
         </div>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="previewClientSelect" aria-label="预览目标客户端" style="height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font-size:12px;" onchange="refreshPreview()">
+            <option value="mihomo">Mihomo / Clash Verge</option>
+            <option value="clash">Clash Classic / Premium</option>
+          </select>
           <button class="btn btn-sm" onclick="refreshPreview()">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
             重新生成
@@ -2636,10 +3156,11 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
           </button>
         </div>
       </div>
+      <div id="previewWarningsBanner" class="rule-notice-bar warn" style="margin:12px 16px 0;" hidden></div>
       <div class="card-body" style="padding:0;">
         <div class="editor-layout">
           <div>
-            <div style="padding:10px 16px;background:rgba(0,0,0,0.3);border-bottom:1px solid var(--border);font-size:12px;font-weight:700;color:var(--text-muted);">
+            <div style="padding:10px 16px;background:rgba(0,0,0,0.3);border-bottom:1px solid var(--border);font-size:12px;font-weight:700;color:var(--text-muted);" id="previewHeaderLabel">
               动态装配结果 (Mihomo Configuration)
             </div>
             <pre class="code-box code-preview mono" id="previewCode" aria-label="动态装配结果"></pre>
@@ -2775,11 +3296,175 @@ proxies:
   </div>
 </div>
 
+<!-- MODAL 6: 规则创建/编辑抽屉 -->
+<div class="modal-overlay" id="ruleEditorModal" role="dialog" aria-modal="true" aria-labelledby="ruleDrawerTitle" onclick="if(event.target===this)attemptCloseRuleDrawer()">
+  <div class="modal-window" style="width:min(720px, 98%);max-height:92vh;display:flex;flex-direction:column;">
+    <div class="modal-head">
+      <h3 id="ruleDrawerTitle">新建分流规则</h3>
+      <button type="button" class="btn btn-icon" aria-label="关闭" onclick="attemptCloseRuleDrawer()">×</button>
+    </div>
+    <div class="modal-body" style="overflow-y:auto;">
+      <div id="ruleDrawerDirtyGuard" class="rule-notice-bar warn" style="margin-bottom:14px;" hidden>
+        <span>当前规则有未保存修改，确定放弃修改吗？</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-sm" onclick="el('ruleDrawerDirtyGuard').hidden=true">继续编辑</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="forceCloseRuleDrawer()">放弃修改</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="saveRuleDrawer(false)">保存并关闭</button>
+        </div>
+      </div>
+
+      <div id="rulePresetStrip" class="preset-strip">
+        <span style="font-size:12px;color:var(--text-dim);align-self:center;">常用模板：</span>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('DOMAIN-SUFFIX','example.com','Proxy')">域名后缀走代理</button>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('DOMAIN-SUFFIX','cn','DIRECT')">国内后缀直连</button>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('DOMAIN-KEYWORD','ad','REJECT')">关键字拦截</button>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('IP-CIDR','192.168.0.0/16','DIRECT',true)">局域网 IP 直连</button>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('RULE-SET','','DIRECT',true)">Rule Provider 规则集</button>
+      </div>
+
+      <div class="drawer-grid">
+        <div class="form-field">
+          <label for="rdType">规则类型 *</label>
+          <select id="rdType" onchange="onRuleDrawerTypeChange()"></select>
+          <small id="rdTypeHint"></small>
+        </div>
+
+        <div class="form-field">
+          <label for="rdTarget">目标动作 / 策略 *</label>
+          <input type="text" id="rdTarget" list="rulePolicyOptions" placeholder="选择代理组或内置动作 (如 DIRECT)" oninput="onRuleDrawerFieldChange()">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:2px;" id="rdQuickTargets"></div>
+        </div>
+      </div>
+
+      <div class="form-field" id="rdValueWrap" style="margin-top:12px;">
+        <label for="rdValue" id="rdValueLabel">匹配内容 *</label>
+        <input type="text" id="rdValue" placeholder="example.com" oninput="onRuleDrawerFieldChange()">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;" id="rdValueHints"></div>
+      </div>
+
+      <div class="drawer-grid" style="margin-top:12px;">
+        <div class="form-field">
+          <label for="rdNote">规则备注 / 说明（可选）</label>
+          <input type="text" id="rdNote" maxlength="120" placeholder="例如：流媒体分流 / 公司内网" oninput="onRuleDrawerFieldChange()">
+        </div>
+
+        <div class="form-field" id="rdPositionWrap">
+          <label for="rdPosition">插入位置</label>
+          <select id="rdPosition" onchange="onRuleDrawerFieldChange()">
+            <option value="before-match">MATCH 规则之前（推荐）</option>
+            <option value="top">列表顶部（最高优先级 #1）</option>
+            <option value="bottom">列表末尾</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-top:12px;display:flex;align-items:center;flex-wrap:wrap;gap:16px;">
+        <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+          <input type="checkbox" id="rdEnabled" checked onchange="onRuleDrawerFieldChange()">
+          <span>立即启用此规则</span>
+        </label>
+        <label id="rdNoResolveWrap" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+          <input type="checkbox" id="rdNoResolve" onchange="onRuleDrawerFieldChange()">
+          <span>no-resolve（跳过 DNS 解析直接匹配 IP）</span>
+        </label>
+      </div>
+
+      <div class="form-field" style="margin-top:14px;">
+        <label>适用客户端</label>
+        <div class="client-check-group">
+          <label class="client-check-card">
+            <input type="checkbox" id="rdClientMihomo" checked onchange="onRuleDrawerFieldChange()">
+            <div>
+              <b style="display:block;font-size:13px;color:#fff;">Mihomo / Clash Verge</b>
+              <small style="font-size:11px;color:var(--text-dim);">支持全部规则、GEOSITE、DOMAIN-REGEX、REJECT-DROP、PASS 与 mrs</small>
+            </div>
+          </label>
+          <label class="client-check-card">
+            <input type="checkbox" id="rdClientClash" checked onchange="onRuleDrawerFieldChange()">
+            <div>
+              <b style="display:block;font-size:13px;color:#fff;">Clash Classic / Premium</b>
+              <small style="font-size:11px;color:var(--text-dim);">仅支持标准 Clash 规则；不支持 GEOSITE / 正则 / REJECT-DROP / mrs</small>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div id="rdCompatBox" class="rule-notice-bar warn" style="margin-top:12px;" hidden></div>
+      <div id="rdValidationBox" class="rule-notice-bar error" style="margin-top:10px;" hidden></div>
+
+      <div class="form-field" style="margin-top:12px;">
+        <label>将生成的 YAML 预览</label>
+        <div class="yaml-preview-line mono" id="rdYamlPreview"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" onclick="attemptCloseRuleDrawer()">取消</button>
+      <button type="button" class="btn" id="rdSaveAndNextBtn" onclick="saveRuleDrawer(true)">保存并继续添加</button>
+      <button type="button" class="btn btn-primary" onclick="saveRuleDrawer(false)">保存规则 <kbd class="kbd-hint">Ctrl+Enter</kbd></button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 7: 移动到指定行 -->
+<div class="modal-overlay" id="jumpRowModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(420px, 95%);">
+    <div class="modal-head">
+      <h3 id="jumpRowTitle">调整规则全局优先级</h3>
+      <button type="button" class="btn btn-icon" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-field">
+        <label for="jumpRowInput" id="jumpRowLabel">目标全局位置 (1–N)</label>
+        <input type="number" id="jumpRowInput" min="1" step="1" onkeydown="if(event.key==='Enter'){event.preventDefault();submitJumpRow();}">
+        <small>Clash 按自上而下顺序匹配规则，第 1 行优先级最高，MATCH 应保持在最后。</small>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+        <button type="button" class="btn btn-sm" onclick="el('jumpRowInput').value=1">置顶 (#1)</button>
+        <button type="button" class="btn btn-sm" onclick="setJumpBeforeMatch()">移至 MATCH 前</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-primary" onclick="submitJumpRow()">确认移动</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 8: 客户端支持矩阵说明 -->
+<div class="modal-overlay" id="clientSupportModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(640px, 96%);">
+    <div class="modal-head">
+      <h3>多客户端支持与兼容说明</h3>
+      <button type="button" class="btn btn-icon" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;font-size:13px;color:var(--text-muted);">
+      <div class="rule-notice-bar info" style="margin:0;">
+        <div>
+          <b style="color:#fff;display:block;margin-bottom:4px;">1. 已原生适配的客户端内核</b>
+          <div>• <b>Mihomo / Clash Verge（默认主力）</b>：支持全部规则类型、<code>GEOSITE</code>、<code>DOMAIN-REGEX</code>、<code>PROCESS-PATH</code>、<code>IP-ASN</code>、<code>REJECT-DROP</code>、<code>PASS</code> 与 <code>mrs</code> 规则集。默认订阅地址直接输出此格式。</div>
+          <div style="margin-top:4px;">• <b>Clash Classic / Premium（兼容输出）</b>：可通过订阅参数 <code>?client=clash</code> 或在「实时配置」切换客户端预览获取。系统会提前拦截或标注不兼容项，不会静默丢弃或生成崩溃语法。</div>
+        </div>
+      </div>
+      <div class="rule-notice-bar warn" style="margin:0;">
+        <div>
+          <b style="color:#fff;display:block;margin-bottom:4px;">2. 暂未提供原生配置生成的客户端（待确认）</b>
+          <div>当前代码库仅实现 Clash / Mihomo YAML 构建逻辑（<code>buildClashConfig</code>），尚未包含 <b>Surge、Loon、Quantumult X、Shadowrocket (.conf)、sing-box (JSON)、Stash</b> 的专属配置格式生成器与节点转换器。二维码弹窗仅用于扫描 Clash 订阅链接，不假定上述格式已支持。</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-primary" onclick="closeModal()">我知道了</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast-notice" id="toast"></div>
 
 <script>
+const CLIENT_PROFILES = ${scriptJSON(CLIENT_PROFILES)};
+const RULE_TYPE_SPECS = ${scriptJSON(RULE_TYPE_SPECS)};
 // Share the Worker YAML parser with the inline editor.
-${[scalar, objectToYAML, normalizeYAMLText, stripYAMLComment, splitYAMLFlow, splitYAMLPair, parseYAMLScalar, yamlEntries, parseYAMLBlock, parseYAMLMapping, parseYAMLSequence, parsedYAMLSection, extractYAMLSection, indentYAMLSection, policyProviders, ruleParts, readRules, parseInput, nodeName, hashCode, providerKey, uniqueName, normalizeInput, proxyProviderNames, groupYAML, orderGroupEntries, groupsFromConfig].join('\n')}
+${[scalar, objectToYAML, normalizeYAMLText, stripYAMLComment, splitYAMLFlow, splitYAMLPair, parseYAMLScalar, yamlEntries, parseYAMLBlock, parseYAMLMapping, parseYAMLSequence, parsedYAMLSection, extractYAMLSection, indentYAMLSection, policyProviders, parseRuleCommentMeta, buildRuleComment, quoteRuleLine, domainPattern, validateRuleFormat, ruleCompatibilityIssues, ruleParts, readRules, parseInput, nodeName, hashCode, providerKey, uniqueName, normalizeInput, proxyProviderNames, groupYAML, orderGroupEntries, groupsFromConfig].join('\n')}
 const NL = String.fromCharCode(10);
 const endpoint = location.href.split('#')[0];
 const primaryURL = ${scriptJSON(subscriptionURL)};
@@ -2879,11 +3564,15 @@ function removeCircularGroupReferencesClient(groups) {
 }
 
 const el = id => document.getElementById(id);
-const RULE_TYPES = ['DOMAIN-SUFFIX','DOMAIN','DOMAIN-KEYWORD','RULE-SET','GEOSITE','GEOIP','IP-CIDR','IP-CIDR6','PROCESS-NAME','PROCESS-PATH','DST-PORT','SRC-PORT','NETWORK','MATCH'];
+const RULE_TYPES = RULE_TYPE_SPECS.map(s => s.type);
 const builtins = ['DIRECT','REJECT','REJECT-DROP','PASS','COMPATIBLE','GLOBAL'];
 const tabs = ['group','provider','rule'];
-const pageSize = 40;
+let pageSize = 40;
 let tab = 'rule', page = 0, matches = [], activeDrag = null;
+let clientTarget = 'all', sortMode = 'order', lastCheckedMatchPos = -1;
+let ruleTestMatchIndex = -1;
+let jumpTargetIndex = -1;
+let ruleDrawerIndex = -1, ruleDrawerDirty = false;
 const picked = new Set(), expanded = new Set(), historyStack = [];
 const errors = {};
 function items(kind = tab) {
@@ -2893,11 +3582,27 @@ function serializeRuleClient(r) {
   if (r.mode === 'comment') return r.raw;
   return r.type + ',' + (r.type === 'MATCH' ? '' : r.value + ',') + r.target + (r.noResolve ? ',no-resolve' : '');
 }
+function ruleIdentity(row) {
+  if (row.mode === 'comment') return row.raw;
+  return JSON.stringify([serializeRuleClient(row), row.enabled !== false, [...row.clients].sort()]);
+}
+function activeClientsFor(row, providers) {
+  if (row.mode !== 'form' || !row.enabled) return [];
+  return row.clients.filter(client => !ruleCompatibilityIssues(row, providers, client).length);
+}
+function conflictingMatch(rows, draft, except = -1) {
+  if (draft.type !== 'MATCH' || !draft.enabled) return -1;
+  const providers = providerMapFromPolicies();
+  const clients = activeClientsFor(draft, providers);
+  return rows.findIndex((r,i) => i !== except && r.type === 'MATCH' && activeClientsFor(r, providers).some(client => clients.includes(client)));
+}
 function serializeRulesClient(rows) {
   return rows.map(r => {
     const line = serializeRuleClient(r);
     if (r.mode === 'comment') return '  ' + line;
-    return '  - ' + (/\\s#|:\\s|[\\n\\r]/.test(line) ? scalar(line) : line) + (r.comment || '');
+    const quoted = quoteRuleLine(line);
+    const cmt = buildRuleComment(r);
+    return (r.enabled === false ? '  # [disabled] ' : '  - ') + quoted + cmt;
   }).join(NL) || '[]';
 }
 function parseRuleProvidersClient(text) {
@@ -2907,7 +3612,8 @@ function serializeRuleProvidersClient(rows) {
   return rows.map(row => objectToYAML({[row.name]:row.fields}, 2).trimEnd()).join(NL) || '{}';
 }
 function syncPolicyEditorsFromState() {
-  return { providers: ruleProvidersEditor.value.trim() ? ruleProvidersEditor.value : '{}', rules: rulesEditor.value.trim() ? rulesEditor.value : '[]' };
+  const providers = ruleProvidersEditor.value.trim() ? ruleProvidersEditor.value : (extractYAMLSection(templateEditor.value, 'rule-providers') ? '{}' : '');
+  return { providers, rules: rulesEditor.value.trim() ? rulesEditor.value : '[]' };
 }
 function readEditor(kind) {
   try {
@@ -2935,8 +3641,13 @@ function undoPolicy() {
   if (old.tab !== tab) changeTab(old.tab);
   page = old.page;
   commitPolicy('raw');
+  showBatchResult('已撤销上一步操作', 'info');
 }
 function commitPolicy(kind = tab, draw = true) {
+  cancelBatchDelete();
+  lastCheckedMatchPos = -1;
+  ruleTestMatchIndex = -1;
+  el('ruleTesterResult').textContent = '';
   if (kind === 'rule') rulesEditor.value = serializeRulesClient(rulePolicies);
   if (kind === 'provider') ruleProvidersEditor.value = serializeRuleProvidersClient(ruleProviderPolicies);
   if (draw) renderPolicies();
@@ -2945,22 +3656,96 @@ function commitPolicy(kind = tab, draw = true) {
 function changeTab(kind) {
   tab = kind;
   el('policyQuery').value = el('policyType').value = '';
+  if (el('ruleStatusFilter')) el('ruleStatusFilter').value = '';
+  if (el('ruleTargetFilter')) el('ruleTargetFilter').value = '';
+  if (el('ruleClientFilter')) el('ruleClientFilter').value = '';
   el('pasteBox').hidden = true;
+  if (el('batchDeleteConfirm')) el('batchDeleteConfirm').hidden = true;
+  if (el('batchResultBanner')) el('batchResultBanner').hidden = true;
   filterPolicies();
 }
 function filterPolicies() {
-  page = 0; picked.clear(); renderPolicies();
+  page = 0; picked.clear(); lastCheckedMatchPos = -1;
+  if (el('batchDeleteConfirm')) el('batchDeleteConfirm').hidden = true;
+  renderPolicies();
   el('policyScroll').scrollTop = 0;
 }
 function shiftPage(step) {
   page += step; renderPolicies(); el('policyScroll').scrollTop = 0;
+}
+function changePageSize(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 10) return;
+  pageSize = n;
+  page = 0;
+  renderPolicies();
+}
+function changeClientTarget(val) {
+  clientTarget = val || 'all';
+  ruleTestMatchIndex = -1;
+  el('ruleTesterResult').textContent = '';
+  filterPolicies();
+}
+function changeSortMode(val) {
+  sortMode = val || 'order';
+  lastCheckedMatchPos = -1;
+  activeDrag = null;
+  page = 0;
+  renderPolicies();
+}
+function resetRuleFilters() {
+  el('policyQuery').value = '';
+  el('policyType').value = '';
+  if (el('ruleStatusFilter')) el('ruleStatusFilter').value = '';
+  if (el('ruleTargetFilter')) el('ruleTargetFilter').value = '';
+  if (el('ruleClientFilter')) el('ruleClientFilter').value = '';
+  sortMode = 'order';
+  if (el('ruleSortMode')) el('ruleSortMode').value = 'order';
+  filterPolicies();
+}
+function filterToIssues() {
+  if (tab !== 'rule') changeTab('rule');
+  el('policyType').value = '异常';
+  filterPolicies();
+}
+function togglePasteBox() {
+  el('pasteBox').hidden = !el('pasteBox').hidden;
+  if (!el('pasteBox').hidden) el('pasteInput').focus?.();
 }
 function selectRows(checked, index) {
   for (const i of index == null ? matches : [index]) {
     const row = items()[i];
     if (checked) picked.add(row); else picked.delete(row);
   }
+  if (el('batchDeleteConfirm')) el('batchDeleteConfirm').hidden = true;
   if (index == null) renderPolicies(); else selectionState();
+}
+function selectCurrentPage(checked = true) {
+  cancelBatchDelete();
+  const start = page * pageSize;
+  for (const i of matches.slice(start, start + pageSize)) {
+    const row = items()[i];
+    if (checked) picked.add(row); else picked.delete(row);
+  }
+  renderPolicies();
+}
+function handleRowCheckClick(event, i) {
+  cancelBatchDelete();
+  const checked = !!event.target.checked;
+  const pos = matches.indexOf(i);
+  if (event.shiftKey && lastCheckedMatchPos >= 0 && pos >= 0) {
+    const from = Math.min(lastCheckedMatchPos, pos);
+    const to = Math.max(lastCheckedMatchPos, pos);
+    for (let k = from; k <= to; k++) {
+      const row = items()[matches[k]];
+      if (checked) picked.add(row); else picked.delete(row);
+    }
+    lastCheckedMatchPos = pos;
+    renderPolicies();
+    return;
+  }
+  lastCheckedMatchPos = pos;
+  selectRows(checked, i);
 }
 function selectionState() {
   el('policyAll').checked = !!matches.length && matches.every(i => picked.has(items()[i]));
@@ -2969,12 +3754,163 @@ function selectionState() {
   el('policyPicked').textContent = '已选 ' + picked.size;
   el('policyRoute').hidden = tab !== 'rule';
 }
+function showBatchResult(summary, tone = 'success', failures = []) {
+  const banner = el('batchResultBanner');
+  if (!banner) return;
+  if (!summary) { banner.hidden = true; return; }
+  const detailHtml = failures.length
+    ? '<div style="margin-top:6px;font-size:11px;opacity:0.92;">' + failures.slice(0, 8).map(f => '• ' + escapeText(f)).join('<br>') + (failures.length > 8 ? '<br>… 另有 ' + (failures.length - 8) + ' 项' : '') + '</div>'
+    : '';
+  banner.className = 'rule-notice-bar ' + tone;
+  banner.innerHTML = '<div><b>' + escapeText(summary) + '</b>' + detailHtml + '</div><button type="button" class="btn btn-sm" onclick="el(\\'batchResultBanner\\').hidden=true">关闭</button>';
+  banner.hidden = false;
+}
+function providerMapFromPolicies() {
+  const map = Object.create(null);
+  for (const p of ruleProviderPolicies) map[p.name] = p.fields || {};
+  return map;
+}
+function batchEnable(enable) {
+  if (!picked.size || tab !== 'rule') return;
+  const failures = [];
+  let updated = 0;
+  checkpoint();
+  rulePolicies.forEach((row, idx) => {
+    if (!picked.has(row)) return;
+    if (row.mode === 'comment') {
+      failures.push('第 ' + (idx + 1) + ' 行为纯注释，已跳过');
+      return;
+    }
+    row.enabled = !!enable;
+    updated++;
+  });
+  if (!updated) {
+    historyStack.pop();
+    showBatchResult('没有可' + (enable ? '启用' : '禁用') + '的规则', 'warn', failures);
+    return;
+  }
+  picked.clear();
+  commitPolicy();
+  const label = enable ? '启用' : '禁用';
+  showBatchResult('批量' + label + '完成：成功 ' + updated + ' 条' + (failures.length ? '，跳过 ' + failures.length + ' 条' : ''), failures.length ? 'warn' : 'success', failures);
+}
 function batchTarget() {
   const name = el('batchTarget').value.trim();
   if (!name || name.includes(',')) return toast('请输入有效策略',true);
+  const targets = new Set([...builtins, ...groupPolicies.map(g => g.name), ...policyNodes()]);
+  if (!targets.has(name)) return toast('目标策略不存在：' + name, true);
   checkpoint();
-  for (const row of picked) if (row.mode !== 'comment') row.target = name;
-  picked.clear(); commitPolicy();
+  const failures = [];
+  let updated = 0;
+  rulePolicies.forEach((row, idx) => {
+    if (!picked.has(row)) return;
+    if (row.mode === 'comment') {
+      failures.push('第 ' + (idx + 1) + ' 行为纯注释，无法修改策略');
+      return;
+    }
+    const prevTarget = row.target;
+    row.target = name;
+    const clients = Array.isArray(row.clients) && row.clients.length ? row.clients : ['mihomo', 'clash'];
+    if (clients.includes('clash') && CLIENT_PROFILES.clash.unsupportedActions.includes(name)) {
+      row.target = prevTarget;
+      failures.push('第 ' + (idx + 1) + ' 行 (' + serializeRuleClient(row) + ')：包含 Clash Classic 范围，不支持动作 ' + name + '（已保留原策略 ' + prevTarget + '）');
+      return;
+    }
+    updated++;
+  });
+  if (!updated) {
+    historyStack.pop();
+    showBatchResult('批量修改策略未更新任何规则', 'warn', failures);
+    return toast(failures[0] || '未修改任何规则', true);
+  }
+  picked.clear();
+  commitPolicy();
+  showBatchResult('批量修改策略为「' + name + '」：成功 ' + updated + ' 条' + (failures.length ? '，失败 ' + failures.length + ' 条' : ''), failures.length ? 'warn' : 'success', failures);
+}
+function batchClients() {
+  if (!picked.size || tab !== 'rule') return;
+  const scope = el('batchClientScope')?.value || 'all';
+  const nextClients = scope === 'mihomo' ? ['mihomo'] : scope === 'clash' ? ['clash'] : ['mihomo', 'clash'];
+  const providerMap = providerMapFromPolicies();
+  checkpoint();
+  const failures = [];
+  let updated = 0;
+  rulePolicies.forEach((row, idx) => {
+    if (!picked.has(row)) return;
+    if (row.mode === 'comment') {
+      failures.push('第 ' + (idx + 1) + ' 行为纯注释，已跳过');
+      return;
+    }
+    if (nextClients.includes('clash')) {
+      const testRow = { ...row, clients: nextClients };
+      const reasons = ruleCompatibilityIssues(testRow, providerMap, 'clash');
+      if (reasons.length) {
+        failures.push('第 ' + (idx + 1) + ' 行 (' + serializeRuleClient(row) + ')：' + reasons.join('；'));
+        return;
+      }
+    }
+    row.clients = nextClients.slice();
+    row.comment = buildRuleComment(row);
+    updated++;
+  });
+  if (!updated) {
+    historyStack.pop();
+    showBatchResult('批量修改适用客户端未成功：所选规则均存在兼容性限制', 'error', failures);
+    return;
+  }
+  picked.clear();
+  commitPolicy();
+  const label = scope === 'mihomo' ? '仅 Mihomo' : scope === 'clash' ? '仅 Clash Classic' : 'Mihomo + Clash';
+  showBatchResult('批量修改客户端为「' + label + '」：成功 ' + updated + ' 条' + (failures.length ? '，跳过不兼容 ' + failures.length + ' 条' : ''), failures.length ? 'warn' : 'success', failures);
+}
+function batchMoveSelected() {
+  if (!picked.size || tab !== 'rule' || sortMode !== 'order') return;
+  const posMode = el('batchMovePos')?.value || 'top';
+  const selectedRows = rulePolicies.filter(r => picked.has(r) && r.type !== 'MATCH');
+  if (!selectedRows.length) return toast('兜底 MATCH 不参与批量移动', true);
+  checkpoint();
+  const remaining = rulePolicies.filter(r => !picked.has(r) || r.type === 'MATCH');
+  if (posMode === 'top') {
+    rulePolicies = selectedRows.concat(remaining);
+  } else {
+    const matchAt = remaining.findIndex(r => r.type === 'MATCH');
+    const at = matchAt < 0 ? remaining.length : matchAt;
+    rulePolicies = remaining.slice(0, at).concat(selectedRows, remaining.slice(at));
+  }
+  commitPolicy();
+  showBatchResult('已将 ' + selectedRows.length + ' 条规则移动至' + (posMode === 'top' ? '列表顶部' : ' MATCH 规则前'), 'success');
+}
+function fixIncompatibleToMihomo() {
+  const providerMap = providerMapFromPolicies();
+  let fixed = 0;
+  checkpoint();
+  rulePolicies.forEach(row => {
+    if (row.mode === 'comment') return;
+    if (ruleCompatibilityIssues(row, providerMap, 'clash').length) {
+      row.clients = ['mihomo'];
+      row.comment = buildRuleComment(row);
+      fixed++;
+    }
+  });
+  if (!fixed) { historyStack.pop(); return toast('没有需要调整的 Clash 不兼容规则'); }
+  commitPolicy();
+  showBatchResult('已将 ' + fixed + ' 条不兼容 Clash Classic 的规则设为「仅 Mihomo / Clash Verge」', 'success');
+}
+function requestBatchDelete() {
+  if (!picked.size) return;
+  const box = el('batchDeleteConfirm');
+  if (!box) return deleteRows();
+  const hasMatch = tab === 'rule' && [...picked].some(r => r.type === 'MATCH');
+  el('batchDeleteConfirmText').textContent = '确认删除选中的 ' + picked.size + ' 项' + (hasMatch ? '（注意：包含兜底 MATCH 规则！）' : '') + '？删除后可通过「撤销」恢复。';
+  box.hidden = false;
+}
+function confirmBatchDelete() {
+  if (el('batchDeleteConfirm').hidden) return;
+  cancelBatchDelete();
+  deleteRows();
+}
+function cancelBatchDelete() {
+  if (el('batchDeleteConfirm')) el('batchDeleteConfirm').hidden = true;
 }
 function deleteRows(index) {
   const doomed = index == null ? picked : new Set([items()[index]]);
@@ -2988,6 +3924,7 @@ function deleteRows(index) {
     if (tab === 'group' && doomed.size >= groupPolicies.length) return toast('至少保留一个代理组', true);
   }
   checkpoint();
+  const deletedCount = doomed.size;
   const kept = items().filter(row => !doomed.has(row));
   if (tab === 'group') {
     const ids = new Set([...doomed].map(g => g.id));
@@ -3000,6 +3937,7 @@ function deleteRows(index) {
   else rulePolicies = kept;
   for (const row of doomed) { picked.delete(row); expanded.delete(row); }
   commitPolicy();
+  if (index == null) showBatchResult('已删除 ' + deletedCount + ' 项（可点击「撤销」恢复）', 'info');
 }
 function renamePolicy(i, input) {
   const row = items()[i], name = input.value.trim();
@@ -3033,6 +3971,11 @@ function insertionIndex() {
 }
 function reveal(row) {
   el('policyQuery').value = el('policyType').value = '';
+  if (el('ruleStatusFilter')) el('ruleStatusFilter').value = '';
+  if (el('ruleTargetFilter')) el('ruleTargetFilter').value = '';
+  if (el('ruleClientFilter')) el('ruleClientFilter').value = '';
+  sortMode = 'order';
+  if (el('ruleSortMode')) el('ruleSortMode').value = 'order';
   picked.clear();
   const i = items().indexOf(row);
   page = Math.floor(i / pageSize);
@@ -3041,13 +3984,22 @@ function reveal(row) {
   node?.scrollIntoView?.({block:'nearest'});
   node?.querySelector('[data-edit]')?.focus?.({preventScroll:true});
 }
+function openPrimaryAdd() {
+  if (tab === 'rule') return openRuleDrawer(-1);
+  return insertPolicy();
+}
 function insertPolicy(i, copy = false) {
   if (errors[tab]) return toast(errors[tab],true);
   checkpoint();
   const list = items();
   let n = list.length+1, row;
   if (tab === 'rule') {
-    row = copy ? {...list[i]} : ruleParts('DOMAIN-SUFFIX,example.com,' + groupPolicies[0].name);
+    if (copy) {
+      const src = list[i];
+      row = { ...src, clients: Array.isArray(src.clients) ? src.clients.slice() : ['mihomo', 'clash'] };
+    } else {
+      row = { ...ruleParts('DOMAIN-SUFFIX,example.com,' + groupPolicies[0].name), enabled: true, note: '', clients: ['mihomo', 'clash'], comment: '', mode: 'form' };
+    }
     if (copy && row.type === 'MATCH') { historyStack.pop(); return toast('只应保留一条 MATCH',true); }
     if (copy) i++;
     if (i == null) i = insertionIndex();
@@ -3064,24 +4016,39 @@ function insertPolicy(i, copy = false) {
 function pasteRules() {
   if (errors.rule) return toast(errors.rule,true);
   try {
+    const scope = el('pasteClientScope')?.value || 'all';
+    const scopeClients = scope === 'mihomo' ? ['mihomo'] : scope === 'clash' ? ['clash'] : ['mihomo', 'clash'];
     const rows = readRules(el('pasteInput').value.replace(/^\\s*rules:\\s*/,''),true);
-    const existing = new Set(rulePolicies.map(serializeRuleClient));
+    const existing = new Set(rulePolicies.map(ruleIdentity));
     const added = rows.filter(r => {
-      const key = serializeRuleClient(r);
+      if (r.mode === 'form' && scope !== 'all' && (!r.clients || (r.clients.includes('mihomo') && r.clients.includes('clash')))) {
+        r.clients = scopeClients.slice();
+        r.comment = buildRuleComment(r);
+      }
+      const key = ruleIdentity(r);
       if (existing.has(key)) return false;
-      existing.add(key); return true;
+      existing.add(key);
+      return true;
     });
     if (!added.length) return toast('没有新规则，已跳过重复项');
-    if (added.some(r => r.type === 'MATCH') && (rulePolicies.some(r => r.type === 'MATCH') || added.filter(r => r.type === 'MATCH').length > 1)) throw Error('存在多个 MATCH，请只保留一条');
+    const fallbacks = rulePolicies.filter(r => r.type === 'MATCH');
+    for (const row of added) {
+      if (row.type !== 'MATCH') continue;
+      if (conflictingMatch(fallbacks, row) >= 0) throw Error('同一客户端只应启用一条 MATCH');
+      fallbacks.push(row);
+    }
     checkpoint();
     const at = insertionIndex();
     rulePolicies = rulePolicies.slice(0,at).concat(added.filter(r => r.type !== 'MATCH'),rulePolicies.slice(at),added.filter(r => r.type === 'MATCH'));
     el('pasteInput').value = ''; el('pasteBox').hidden = true;
     reveal(added[0]);
-    toast('已导入 '+added.length+' 条，跳过重复 '+(rows.length-added.length)+' 条');
+    const skipped = rows.length - added.length;
+    toast('已导入 '+added.length+' 条，跳过重复 '+skipped+' 条');
+    showBatchResult('粘贴导入完成：新增 ' + added.length + ' 条' + (skipped ? '，跳过重复 ' + skipped + ' 条' : ''), 'success');
   } catch (e) { toast(e.message,true); }
 }
 function movePolicy(from, to, filtered = true) {
+  if (tab === 'rule' && sortMode !== 'order') return;
   const list = items();
   if (!Number.isInteger(to) || to < 0 || to >= list.length || from === to) return;
   const slots = filtered ? matches : list.map((_,i) => i);
@@ -3095,15 +4062,54 @@ function movePolicy(from, to, filtered = true) {
   commitPolicy();
 }
 function jumpPolicy(i) {
-  const n = Number(prompt('移到全局第几行？（1–'+items().length+'）',i+1));
-  if (!n) return;
-  if (!Number.isInteger(n) || n < 1 || n > items().length) return toast('位置超出范围',true);
-  movePolicy(i,n-1,false);
-  el('policyQuery').value = el('policyType').value = '';
-  page = Math.floor((n-1)/pageSize); renderPolicies();
-  el('policyRow'+(n-1))?.scrollIntoView?.({block:'nearest'});
+  openJumpRowModal(i);
+}
+function openJumpRowModal(i) {
+  if (tab === 'rule' && sortMode !== 'order') return;
+  const list = items();
+  if (i < 0 || i >= list.length) return;
+  jumpTargetIndex = i;
+  if (el('jumpRowTitle')) el('jumpRowTitle').textContent = '移动第 ' + (i + 1) + ' 行优先级';
+  if (el('jumpRowLabel')) el('jumpRowLabel').textContent = '目标全局位置（1–' + list.length + '）：';
+  const input = el('jumpRowInput');
+  if (input) {
+    input.max = String(list.length);
+    input.value = String(i + 1);
+  }
+  el('jumpRowModal')?.classList?.add('open');
+  setTimeout(() => el('jumpRowInput')?.focus?.(), 60);
+}
+function setJumpBeforeMatch() {
+  const idx = insertionIndex();
+  const pos = jumpTargetIndex >= 0 && jumpTargetIndex < idx ? idx : idx + 1;
+  if (el('jumpRowInput')) el('jumpRowInput').value = String(Math.max(1, Math.min(items().length, pos)));
+}
+function submitJumpRow() {
+  const n = Number(el('jumpRowInput')?.value);
+  if (!Number.isInteger(n) || n < 1 || n > items().length) return toast('位置超出范围（1–' + items().length + '）', true);
+  const from = jumpTargetIndex;
+  closeModal();
+  movePolicy(from, n - 1, false);
+  resetRuleFilters();
+  page = Math.floor((n - 1) / pageSize);
+  renderPolicies();
+  el('policyRow' + (n - 1))?.scrollIntoView?.({block:'nearest'});
+  toast('已移动到第 ' + n + ' 行');
+}
+function jumpToMatchRule() {
+  if (tab !== 'rule') changeTab('rule');
+  const idx = rulePolicies.findIndex(r => r.type === 'MATCH');
+  if (idx < 0) return toast('当前列表尚未设置 MATCH 兜底规则', true);
+  resetRuleFilters();
+  page = Math.floor(idx / pageSize);
+  renderPolicies();
+  el('policyRow' + idx)?.scrollIntoView?.({block:'center'});
 }
 function beginDrag(i,event) {
+  if (tab === 'rule' && sortMode !== 'order') {
+    event.preventDefault?.();
+    return toast('请先切回「按匹配顺序」视图再调整优先级', true);
+  }
   activeDrag = items()[i];
   event.dataTransfer.effectAllowed = 'move';
   event.dataTransfer.setData('text/plain',String(i));
@@ -3115,6 +4121,26 @@ function finishDrag(i,event) {
   const from = items().indexOf(activeDrag);
   activeDrag = null;
   movePolicy(from,i);
+}
+function toggleRuleEnabled(i, checked) {
+  const row = rulePolicies[i];
+  if (!row || row.mode === 'comment') return;
+  checkpoint();
+  row.enabled = !!checked;
+  commitPolicy();
+}
+function computeRuleWarnings(row, seen, targets, providers, providerMap) {
+  const issues = [];
+  const text = ruleIdentity(row);
+  if (seen.has(text)) issues.push({ level: 'warn', text: '重复规则' });
+  seen.add(text);
+  if (!targets.has(row.target)) issues.push({ level: 'error', text: '策略不存在' });
+  if (row.type === 'RULE-SET' && !providers.has(row.value)) issues.push({ level: 'error', text: 'Provider 不存在' });
+  for (const f of validateRuleFormat(row)) issues.push({ level: f.level, text: f.message });
+  if (clientTarget === 'clash' || clientTarget === 'all') {
+    for (const c of ruleCompatibilityIssues(row, providerMap, 'clash')) issues.push({ level: 'warn', text: c });
+  }
+  return issues;
 }
 function editPolicy(i, field, input) {
   const row = items()[i], obj = row.fields || row;
@@ -3129,48 +4155,83 @@ function editPolicy(i, field, input) {
   if (tab === 'rule' && field !== 'type') {
     const warning = el('policyRow'+i)?.querySelector('.policy-warning');
     if (warning) {
-      const key = serializeRuleClient(row);
-      const duplicate = rulePolicies.some(other => other !== row && key === serializeRuleClient(other));
-      const missing = row.type === 'RULE-SET' && !ruleProviderPolicies.some(r => r.name === row.value);
-      const invalid = !builtins.includes(row.target) && !groupPolicies.some(g => g.name === row.target) && !policyNodes().includes(row.target);
-      warning.textContent = [missing && 'Provider 不存在',invalid && '策略不存在',duplicate && '重复规则'].filter(Boolean).join(' · ');
+      const targets = new Set([...builtins, ...groupPolicies.map(g => g.name), ...policyNodes()]);
+      const providers = new Set(ruleProviderPolicies.map(r => r.name));
+      const key = ruleIdentity(row);
+      const duplicate = rulePolicies.some(other => other !== row && key === ruleIdentity(other));
+      const missing = row.type === 'RULE-SET' && !providers.has(row.value);
+      const invalid = !targets.has(row.target);
+      const fmtMsgs = validateRuleFormat(row).map(x => x.message);
+      const compatMsgs = (clientTarget === 'clash' || clientTarget === 'all') ? ruleCompatibilityIssues(row, providerMapFromPolicies(), 'clash') : [];
+      warning.textContent = [missing && 'Provider 不存在', invalid && '策略不存在', duplicate && '重复规则', ...fmtMsgs, ...compatMsgs].filter(Boolean).join(' · ');
     }
   }
 }
 function options(values, current) {
   return [...new Set(values.concat(current ?? []))].map(v => '<option value="'+escapeText(v)+'"'+(v === current ? ' selected' : '')+'>'+escapeText(v || '默认')+'</option>').join('');
 }
-function policyRow(row,i,position,warning,catalog) {
+function policyRow(row,i,position,warning,catalog,meta = {}) {
   const obj = row.fields || row;
   const open = expanded.has(row);
   const input = (key,label,attrs='') => \`<input data-edit aria-label="\${label}" placeholder="\${label}" value="\${escapeText(String(obj[key] ?? ''))}" \${attrs} oninput="editPolicy(\${i},'\${key}',this)" onblur="delete this.dataset.started">\`;
   const select = (key,label,values) => \`<select aria-label="\${label}" onchange="editPolicy(\${i},'\${key}',this);delete this.dataset.started">\${options(values,obj[key] || '')}</select>\`;
   const name = \`<input data-edit aria-label="名称" \${tab === 'group' ? 'maxlength="64"' : ''} value="\${escapeText(row.name)}" onchange="renamePolicy(\${i},this)" onkeydown="if(event.key==='Enter')this.blur()">\`;
-  let fields, detail = '';
+  let fields, detail = '', statusCell = '';
+  const canReorder = tab !== 'rule' || sortMode === 'order';
   if (tab === 'group') {
+    statusCell = '<td><span class="rule-chip chip-cyan">启用</span></td>';
     fields = name + select('type','类型',['select','url-test','fallback','load-balance']) + \`<span>引用 \${row.linkedGroups.length} 组 · 来源 \${catalog.filter(s=>s.ids.every(id=>!row.excluded.includes(id))).length}</span>\`;
     if (open) detail = groupDetail(row,i,catalog);
   } else if (tab === 'provider') {
+    const refCount = meta.providerRefs ? (meta.providerRefs.get(row.name) || 0) : 0;
+    const isMrs = String(obj.format || '').toLowerCase() === 'mrs';
+    statusCell = '<td><span class="rule-chip ' + (isMrs ? 'chip-indigo' : 'chip-emerald') + '">' + (isMrs ? '仅 Mihomo' : '通用') + '</span></td>';
     fields = name + select('behavior','行为',['classical','ipcidr','domain']) + (obj.type === 'file' ? input('path','路径') : obj.type === 'inline' ? '<span>内联规则 · YAML 编辑</span>' : input('url','URL'));
-    if (open) detail = '<div class="policy-tools">'+select('type','来源类型',['http','file','inline'])+select('format','格式',['','yaml','text','mrs'])+input('path','路径')+input('interval','间隔（秒）','type="number" min="1"')+'</div><small>其他字段可在下方 YAML 中编辑</small>';
-  } else if (row.mode === 'comment') fields = '<span class="policy-comment">'+escapeText(row.raw)+'</span>';
-  else {
+    detail = open ? '<div class="policy-tools">'+select('type','来源类型',['http','file','inline'])+select('format','格式',['','yaml','text','mrs'])+input('path','路径')+input('interval','间隔（秒）','type="number" min="1"')+'</div><small>被 '+refCount+' 条规则引用 · '+(isMrs ? 'mrs 二进制格式仅 Mihomo 支持，Clash Classic 不支持' : '其他字段可在下方 YAML 中编辑')+'</small>' : '';
+  } else if (row.mode === 'comment') {
+    statusCell = '<td><span class="rule-chip chip-slate">注释</span></td>';
+    fields = '<span class="policy-comment">'+escapeText(row.raw)+'</span>';
+  } else {
+    const isEnabled = row.enabled !== false;
+    statusCell = \`<td><label class="rule-toggle" title="\${isEnabled ? '点击禁用此规则' : '点击启用此规则'}"><input type="checkbox" aria-label="启用第 \${i+1} 行" \${isEnabled ? 'checked' : ''} onchange="toggleRuleEnabled(\${i}, this.checked)"><span class="rule-toggle-track"></span></label></td>\`;
     fields = select('type','规则类型',RULE_TYPES) + input('value','匹配内容',row.type === 'RULE-SET' ? 'list="ruleProviderOptions"' : row.type === 'MATCH' ? 'disabled' : '') + input('target','策略','list="rulePolicyOptions"');
+    const clients = Array.isArray(row.clients) && row.clients.length ? row.clients : ['mihomo', 'clash'];
+    const clientBadge = clients.includes('mihomo') && clients.includes('clash')
+      ? '<span class="rule-chip chip-slate">Mihomo + Clash</span>'
+      : clients.includes('mihomo')
+      ? '<span class="rule-chip chip-indigo">仅 Mihomo</span>'
+      : '<span class="rule-chip chip-amber">仅 Clash</span>';
+    const noteText = row.note || parseRuleCommentMeta(row.comment).note;
+    const chips = [
+      !isEnabled ? '<span class="rule-chip chip-slate">已禁用</span>' : '',
+      row.type === 'MATCH' ? '<span class="rule-chip chip-emerald">兜底 MATCH</span>' : '',
+      meta.afterMatch ? '<span class="rule-chip chip-rose">位于 MATCH 后 · 不生效</span>' : '',
+      row.noResolve ? '<span class="rule-chip chip-cyan">no-resolve</span>' : '',
+      clientBadge,
+      noteText ? '<span class="rule-chip"># ' + escapeText(noteText) + '</span>' : ''
+    ].filter(Boolean).join('');
+    fields += chips ? '<div class="rule-meta-strip" style="grid-column:1/-1;">' + chips + '</div>' : '';
     if (open && row.type !== 'MATCH') detail = \`<label><input type="checkbox" \${row.noResolve?'checked':''} onchange="editPolicy(\${i},'noResolve',this);delete this.dataset.started"> no-resolve</label>\`;
   }
-  return \`<tr id="policyRow\${i}" ondragover="if(activeDrag){event.preventDefault();this.classList.add('drag-over')}" ondragleave="this.classList.remove('drag-over')" ondrop="finishDrag(\${i},event)">
-    <td><input type="checkbox" aria-label="选择第 \${i+1} 行" \${picked.has(row)?'checked':''} onchange="selectRows(this.checked,\${i})"></td>
-    <td><span class="drag-handle" draggable="true" ondragstart="beginDrag(\${i},event)" ondragend="activeDrag=null" title="拖动排序">⠿ \${i+1}</span></td>
-    <td><div class="policy-fields">\${fields}</div><small class="policy-warning">\${escapeText(warning)}</small></td>
+  const rowClasses = [];
+  if (tab === 'rule' && row.enabled === false && row.mode !== 'comment') rowClasses.push('rule-row-disabled');
+  if (tab === 'rule' && i === ruleTestMatchIndex) rowClasses.push('rule-row-hit');
+  const prioritySub = meta.isFiltered && tab === 'rule' ? '<span class="priority-sub">筛选 #' + (position + 1) + '</span>' : '';
+  return \`<tr id="policyRow\${i}" class="\${rowClasses.join(' ')}" ondragover="if(activeDrag){event.preventDefault();this.classList.add('drag-over')}" ondragleave="this.classList.remove('drag-over')" ondrop="finishDrag(\${i},event)">
+    <td><input type="checkbox" aria-label="选择第 \${i+1} 行" \${picked.has(row)?'checked':''} onclick="handleRowCheckClick(event,\${i})"></td>
+    <td><div class="priority-col"><span class="drag-handle" draggable="\${canReorder ? 'true' : 'false'}" ondragstart="beginDrag(\${i},event)" ondragend="activeDrag=null" title="\${canReorder ? '拖动排序（优先级 #' + (i+1) + '）' : '切回按匹配顺序后可拖动'}">⠿ \${i+1}</span>\${prioritySub}</div></td>
+    \${statusCell}
+    <td class="col-main"><div class="policy-fields">\${fields}</div><small class="policy-warning\${meta.hasError ? ' is-error' : ''}">\${escapeText(warning)}</small></td>
     <td><div class="policy-actions">
-      <button title="上移" onclick="movePolicy(\${i},\${matches[position-1]})" \${position?'':'disabled'}>↑</button>
-      <button title="下移" onclick="movePolicy(\${i},\${matches[position+1]})" \${position+1<matches.length?'':'disabled'}>↓</button>
-      <button title="移到指定行" onclick="jumpPolicy(\${i})">移动</button>
-      <button title="在此行前插入" onclick="insertPolicy(\${i})">插入</button>
-      \${tab==='rule'?'<button onclick="insertPolicy('+i+',true)">复制</button>':''}
-      \${tab==='rule' && (row.type==='MATCH'||row.mode==='comment')?'':\`<button aria-expanded="\${open}" onclick="toggleDetail(\${i})">\${open?'收起':row.noResolve?'NR ✓':'高级'}</button>\`}
-      <button title="删除" class="policy-delete" onclick="deleteRows(\${i})">×</button>
-    </div></td></tr>\` + (detail ? '<tr><td class="policy-detail" colspan="4">'+detail+'</td></tr>' : '');
+      \${tab==='rule' && row.mode!=='comment' ? '<button type="button" title="完整编辑" onclick="openRuleDrawer('+i+')">编辑</button>' : ''}
+      <button type="button" title="上移" onclick="movePolicy(\${i},\${matches[position-1]})" \${position && canReorder ?'':'disabled'}>↑</button>
+      <button type="button" title="下移" onclick="movePolicy(\${i},\${matches[position+1]})" \${position+1<matches.length && canReorder ?'':'disabled'}>↓</button>
+      <button type="button" title="移到指定行" onclick="jumpPolicy(\${i})" \${canReorder ? '' : 'disabled'}>移动</button>
+      <button type="button" title="在此行前插入" onclick="insertPolicy(\${i})">插入</button>
+      \${tab==='rule'?'<button type="button" title="复制一条相似规则" onclick="insertPolicy('+i+',true)">复制</button>':''}
+      \${tab==='rule' && (row.type==='MATCH'||row.mode==='comment')?'':\`<button type="button" aria-expanded="\${open}" onclick="toggleDetail(\${i})">\${open?'收起':row.noResolve?'NR ✓':'高级'}</button>\`}
+      <button type="button" title="删除" class="policy-delete" onclick="deleteRows(\${i})">×</button>
+    </div></td></tr>\` + (detail ? '<tr><td class="policy-detail" colspan="5">'+detail+'</td></tr>' : '');
 }
 function toggleDetail(i) {
   const row = items()[i];
@@ -3184,40 +4245,141 @@ function policyNodes() {
 }
 function renderPolicies() {
   const list = items(), catalog = sourceCatalog();
+  el('batchMoveBtn').disabled = el('batchMovePos').disabled = sortMode !== 'order';
   const targets = new Set([...builtins,...groupPolicies.map(g=>g.name),...policyNodes()]);
   const providers = new Set(ruleProviderPolicies.map(r=>r.name));
+  const providerMap = providerMapFromPolicies();
   el('rulePolicyOptions').innerHTML = options([...targets]);
   el('ruleProviderOptions').innerHTML = options([...providers]);
   for (const kind of tabs) {
     el(kind+'Count').textContent = items(kind).length;
     el(kind+'Tab').setAttribute('aria-pressed',String(tab===kind));
   }
+  if (el('navRuleCount')) el('navRuleCount').textContent = rulePolicies.filter(r => r.mode !== 'comment').length;
   el('policyUndo').disabled = !historyStack.length;
   el('ruleYaml').hidden = tab !== 'rule';
   el('providerYaml').hidden = tab !== 'provider';
   el('pasteToggle').hidden = tab !== 'rule';
-  el('policyHeading').textContent = {rule:'类型 / 匹配内容 / 策略',group:'名称 / 类型 / 分配',provider:'名称 / 行为 / 来源'}[tab];
+  if (el('ruleFilterRow')) el('ruleFilterRow').hidden = tab !== 'rule';
+  if (el('clientCompatBar')) el('clientCompatBar').hidden = tab === 'group';
+  if (el('ruleStatsBar')) el('ruleStatsBar').hidden = tab !== 'rule';
+  if (el('addPolicyBtn')) el('addPolicyBtn').textContent = tab === 'rule' ? '＋ 新增规则' : tab === 'provider' ? '＋ 新增 Rule Provider' : '＋ 新增代理组';
+  if (el('policyStatusCol')) el('policyStatusCol').textContent = tab === 'rule' ? '启用' : tab === 'provider' ? '兼容' : '状态';
+  el('policyHeading').textContent = {rule:'规则类型 / 匹配内容 / 目标策略',group:'名称 / 类型 / 分配',provider:'名称 / 行为 / 来源'}[tab];
   const q = el('policyQuery').value.trim().toLowerCase();
   const category = el('policyType').value;
-  const types = new Set(), seen = new Set(), warnings = [];
-  const lastRule = list.findLastIndex(r=>r.mode!=='comment');
+  const statusFilter = el('ruleStatusFilter')?.value || '';
+  const targetFilter = el('ruleTargetFilter')?.value || '';
+  const clientFilter = el('ruleClientFilter')?.value || '';
+  if (el('ruleTargetFilter')) {
+    const usedTargets = new Set(rulePolicies.filter(r => r.mode !== 'comment').map(r => r.target).filter(Boolean));
+    el('ruleTargetFilter').innerHTML = '<option value="">全部策略</option>' + options([...usedTargets, ...targets], targetFilter || undefined);
+  }
+  const types = new Set(), seen = new Set(), warnings = [], hasErrors = [];
+  const matchedClients = new Set(), afterMatch = new Set();
+  const providerRefs = new Map();
+  if (tab === 'provider') {
+    for (const r of rulePolicies) {
+      if (r.type === 'RULE-SET' && r.value) providerRefs.set(r.value, (providerRefs.get(r.value) || 0) + 1);
+    }
+  }
+  let enabledCount = 0, disabledCount = 0, warnCount = 0, clashIncompatCount = 0;
   matches = [];
   list.forEach((r,i) => {
     const type = r.fields?.behavior || r.type || '其他';
     types.add(type);
-    const text = tab==='rule' ? serializeRuleClient(r) : r.name+' '+type+' '+(r.fields ? JSON.stringify(r.fields) : r.url);
-    const issues = [];
+    const noteText = r.mode === 'form' ? (r.note || parseRuleCommentMeta(r.comment).note) : '';
+    const text = tab==='rule' ? (serializeRuleClient(r) + ' ' + noteText) : r.name+' '+type+' '+(r.fields ? JSON.stringify(r.fields) : r.url);
+    let rowIssues = [];
     if (tab==='rule' && r.mode!=='comment') {
-      if (seen.has(text)) issues.push('重复规则');
-      seen.add(text);
-      if (!targets.has(r.target)) issues.push('策略不存在');
-      if (r.type==='RULE-SET' && !providers.has(r.value)) issues.push('Provider 不存在');
-      if (r.type==='MATCH' && i < lastRule) issues.push('后续规则不会生效');
+      if (r.enabled === false) disabledCount++; else enabledCount++;
+      rowIssues = computeRuleWarnings(r, seen, targets, providers, providerMap);
+      const active = activeClientsFor(r, providerMap).filter(c => clientTarget === 'all' || c === clientTarget);
+      const blocked = active.filter(c => matchedClients.has(c));
+      if (blocked.length) {
+        if (blocked.length === active.length) afterMatch.add(i);
+        rowIssues.push({ level: 'warn', text: blocked.map(c => CLIENT_PROFILES[c].shortName).join('、') + ' 下位于 MATCH 之后，不会执行' });
+      }
+      if (r.type === 'MATCH') active.forEach(c => matchedClients.add(c));
+      if (rowIssues.length) warnCount++;
+      if (ruleCompatibilityIssues(r, providerMap, 'clash').length) clashIncompatCount++;
+    } else if (tab === 'provider') {
+      const fmt = String(r.fields?.format || '').toLowerCase();
+      if (r.fields?.type === 'http' && !/^https?:\\/\\//i.test(r.fields?.url || '')) rowIssues.push({ level: 'error', text: '缺少有效的 HTTP(S) URL' });
+      if (fmt === 'mrs' && (clientTarget === 'clash' || clientTarget === 'all')) rowIssues.push({ level: 'warn', text: 'Clash Classic 不支持 mrs 格式' });
     }
-    warnings[i] = issues.join(' · ');
-    if ((!category || category===type || (category==='异常' && issues.length)) && text.toLowerCase().includes(q)) matches.push(i);
+    warnings[i] = rowIssues.map(x => x.text).join(' · ');
+    hasErrors[i] = rowIssues.some(x => x.level === 'error');
+    const clients = Array.isArray(r.clients) && r.clients.length ? r.clients : ['mihomo', 'clash'];
+    const isAllClients = clients.includes('mihomo') && clients.includes('clash');
+    let pass = text.toLowerCase().includes(q);
+    if (pass && category) {
+      if (category === '异常') pass = rowIssues.length > 0;
+      else if (category === '重复规则') pass = rowIssues.some(x => x.text === '重复规则');
+      else pass = type === category;
+    }
+    if (pass && tab === 'rule' && statusFilter) {
+      if (statusFilter === 'enabled') pass = r.mode !== 'comment' && r.enabled !== false;
+      else if (statusFilter === 'disabled') pass = r.mode !== 'comment' && r.enabled === false;
+    }
+    if (pass && tab === 'rule' && targetFilter) pass = r.target === targetFilter;
+    if (pass && tab === 'rule' && clientFilter) {
+      if (clientFilter === 'all') pass = isAllClients;
+      else if (clientFilter === 'mihomo-only') pass = clients.includes('mihomo') && !clients.includes('clash');
+      else if (clientFilter === 'clash-only') pass = clients.includes('clash') && !clients.includes('mihomo');
+      else if (clientFilter === 'clash-incompat') pass = ruleCompatibilityIssues(r, providerMap, 'clash').length > 0;
+    }
+    if (pass) matches.push(i);
   });
-  el('policyType').innerHTML = '<option value="">全部分类</option>'+options([...types,...(tab==='rule'?['异常']:[])],category || undefined);
+  // Keep selections across pages, but never act on rows hidden by an edit.
+  if (picked.size) {
+    const visible = new Set(matches.map(i => list[i]));
+    for (const row of picked) {
+      if (!visible.has(row)) { picked.delete(row); cancelBatchDelete(); }
+    }
+  }
+  if (tab === 'rule' && sortMode !== 'order') {
+    matches.sort((a, b) => {
+      const ra = list[a], rb = list[b];
+      if (sortMode === 'type') return String(ra.type || '').localeCompare(String(rb.type || '')) || a - b;
+      if (sortMode === 'target') return String(ra.target || '').localeCompare(String(rb.target || '')) || a - b;
+      if (sortMode === 'status') return ((rb.enabled !== false ? 1 : 0) - (ra.enabled !== false ? 1 : 0)) || a - b;
+      return a - b;
+    });
+  }
+  if (el('statRuleEnabled')) el('statRuleEnabled').innerHTML = '已启用 <b>' + enabledCount + '</b>';
+  if (el('statRuleDisabled')) el('statRuleDisabled').innerHTML = '已禁用 <b>' + disabledCount + '</b>';
+  if (el('statRuleWarn')) {
+    el('statRuleWarn').innerHTML = '异常 <b>' + warnCount + '</b>';
+    el('statRuleWarn').classList.toggle('has-warn', warnCount > 0);
+  }
+  const compatBanner = el('clientCompatBanner');
+  if (compatBanner) {
+    if (tab !== 'group' && (clientTarget === 'clash' || clientTarget === 'all') && clashIncompatCount > 0) {
+      compatBanner.innerHTML = '<div><b>兼容提示：</b>当前有 <b>' + clashIncompatCount + '</b> 条规则在 <b>Clash Classic</b> 下不受支持（已标注原因）。Mihomo / Clash Verge 可正常使用。</div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="btn btn-sm" onclick="el(\\'ruleClientFilter\\').value=\\'clash-incompat\\';filterPolicies()">筛选不兼容项</button><button type="button" class="btn btn-sm" onclick="fixIncompatibleToMihomo()">设为仅 Mihomo</button></div>';
+      compatBanner.hidden = false;
+    } else {
+      compatBanner.hidden = true;
+    }
+  }
+  const isFiltered = !!(q || category || statusFilter || targetFilter || clientFilter);
+  if (el('clearRuleFiltersBtn')) el('clearRuleFiltersBtn').hidden = !isFiltered && sortMode === 'order';
+  const orderNotice = el('orderNoticeBar');
+  if (orderNotice) {
+    if (tab === 'rule' && sortMode !== 'order') {
+      orderNotice.className = 'rule-notice-bar warn';
+      orderNotice.innerHTML = '<span>当前处于分组/查看排序模式，拖拽和上下移动已暂停以避免误改执行顺序。</span><button type="button" class="btn btn-sm" onclick="el(\\'ruleSortMode\\').value=\\'order\\';changeSortMode(\\'order\\')">切回匹配顺序</button>';
+      orderNotice.hidden = false;
+    } else if (tab === 'rule' && isFiltered) {
+      orderNotice.className = 'rule-notice-bar info';
+      orderNotice.innerHTML = '<span>当前筛选显示 <b>' + matches.length + ' / ' + list.length + '</b> 条规则：拖拽或上下移动将在筛选命中的槽位之间调整顺序，未命中规则的相对位置保持不变；精确调整全局行号请点「移动」。</span>';
+      orderNotice.hidden = false;
+    } else {
+      orderNotice.hidden = true;
+    }
+  }
+  el('policyType').innerHTML = '<option value="">全部分类</option>'+options([...types,...(tab==='rule'?['异常','重复规则']:[])],category || undefined);
   const pages = Math.max(1,Math.ceil(matches.length/pageSize));
   page = Math.max(0,Math.min(page,pages-1));
   const start = page*pageSize;
@@ -3226,9 +4388,375 @@ function renderPolicies() {
   el('policyNext').disabled = page+1===pages;
   const root = el('policyRows'), scroll = el('policyScroll');
   const top = scroll.scrollTop, left = scroll.scrollLeft;
-  root.innerHTML = matches.slice(start,start+pageSize).map((i,j)=>policyRow(list[i],i,start+j,warnings[i],catalog)).join('') || '<tr><td colspan="4">'+escapeText(errors[tab] || (q||category?'没有符合条件的记录':'暂无记录，点击新增开始编辑'))+'</td></tr>';
+  const emptyAction = !list.length && tab === 'rule' && !errors[tab]
+    ? '<tr><td colspan="5" style="text-align:center;padding:28px 12px;">暂无分流规则 · <button type="button" class="btn btn-primary btn-sm" onclick="openRuleDrawer(-1)">＋ 新建第一条规则</button> <button type="button" class="btn btn-sm" onclick="togglePasteBox()">粘贴批量导入</button></td></tr>'
+    : '<tr><td colspan="5" style="text-align:center;padding:24px 12px;">'+escapeText(errors[tab] || (isFiltered ? '没有符合筛选条件的规则' : '暂无记录，点击新增开始编辑'))+(isFiltered ? ' <button type="button" class="btn btn-sm" onclick="resetRuleFilters()">清空筛选</button>' : '')+'</td></tr>';
+  root.innerHTML = matches.slice(start,start+pageSize).map((i,j)=>policyRow(list[i],i,start+j,warnings[i],catalog,{
+    isFiltered,
+    afterMatch: afterMatch.has(i),
+    hasError: hasErrors[i],
+    providerRefs
+  })).join('') || emptyAction;
   scroll.scrollTop = top; scroll.scrollLeft = left;
   selectionState();
+  renderGroupManager(catalog);
+}
+function renderGroupManager(catalog) {
+  const container = el('groupManagerRows');
+  if (!container) return;
+  if (el('groupManagerCount')) el('groupManagerCount').textContent = groupPolicies.length;
+  if (!groupPolicies.length) {
+    container.innerHTML = '<div class="empty-box"><h4>暂无代理组</h4><p>点击右上角「新增代理组」创建策略组</p></div>';
+    return;
+  }
+  const cat = catalog || sourceCatalog();
+  container.innerHTML = groupPolicies.map((g, idx) => {
+    const open = expanded.has(g);
+    const usedCount = cat.filter(s => s.ids.every(id => !g.excluded.includes(id))).length;
+    return '<div class="group-row-item">' +
+      '<div class="group-row-head">' +
+        '<span class="badge badge-slate">#' + (idx + 1) + '</span>' +
+        '<input type="text" maxlength="64" aria-label="代理组名称" value="' + escapeText(g.name) + '" onchange="renameGroupDirect(' + idx + ', this)" onkeydown="if(event.key===\\'Enter\\')this.blur()">' +
+        '<select aria-label="代理组类型" onchange="changeGroupTypeDirect(' + idx + ', this.value)">' + options(['select','url-test','fallback','load-balance'], g.type) + '</select>' +
+        '<span style="font-size:12px;color:var(--text-muted);">引用 ' + g.linkedGroups.length + ' 组 · 来源 ' + usedCount + '/' + cat.length + '</span>' +
+        '<div style="margin-left:auto;display:flex;gap:6px;">' +
+          '<button type="button" class="btn btn-sm" onclick="moveGroupDirect(' + idx + ',' + (idx - 1) + ')" ' + (idx ? '' : 'disabled') + '>↑</button>' +
+          '<button type="button" class="btn btn-sm" onclick="moveGroupDirect(' + idx + ',' + (idx + 1) + ')" ' + (idx + 1 < groupPolicies.length ? '' : 'disabled') + '>↓</button>' +
+          '<button type="button" class="btn btn-sm" aria-expanded="' + open + '" onclick="toggleGroupExpandDirect(' + idx + ')">' + (open ? '收起详情' : '配置成员') + '</button>' +
+          '<button type="button" class="btn btn-danger btn-sm" onclick="deleteGroupDirect(' + idx + ')">删除</button>' +
+        '</div>' +
+      '</div>' +
+      (open ? '<div style="margin-top:12px;">' + groupDetail(g, idx, cat) + '</div>' : '') +
+    '</div>';
+  }).join('');
+}
+function insertGroupDirect() {
+  const prevTab = tab;
+  tab = 'group';
+  insertPolicy();
+  tab = prevTab;
+  renderPolicies();
+}
+function renameGroupDirect(idx, input) {
+  const prevTab = tab;
+  tab = 'group';
+  renamePolicy(idx, input);
+  tab = prevTab;
+  renderPolicies();
+}
+function changeGroupTypeDirect(idx, val) {
+  checkpoint();
+  groupPolicies[idx].type = val;
+  commitPolicy('group');
+  renderPolicies();
+}
+function moveGroupDirect(from, to) {
+  if (to < 0 || to >= groupPolicies.length || from === to) return;
+  checkpoint();
+  const moved = groupPolicies.splice(from, 1)[0];
+  groupPolicies.splice(to, 0, moved);
+  commitPolicy('group');
+  renderPolicies();
+}
+function toggleGroupExpandDirect(idx) {
+  const g = groupPolicies[idx];
+  if (!g) return;
+  if (expanded.has(g)) expanded.delete(g); else expanded.add(g);
+  renderGroupManager();
+}
+function deleteGroupDirect(idx) {
+  const prevTab = tab;
+  tab = 'group';
+  deleteRows(idx);
+  tab = prevTab;
+  renderPolicies();
+}
+
+// Rule Editor Drawer Controllers
+function populateRuleDrawerOptions() {
+  const typeSel = el('rdType');
+  if (!typeSel) return;
+  const groups = {
+    domain: '域名匹配',
+    ruleset: '规则集与 Geo',
+    ip: 'IP 与 ASN',
+    process: '进程匹配',
+    port: '端口与协议',
+    fallback: '兜底规则'
+  };
+  let html = '';
+  for (const [cat, title] of Object.entries(groups)) {
+    const specs = RULE_TYPE_SPECS.filter(s => s.category === cat);
+    if (!specs.length) continue;
+    html += '<optgroup label="' + title + '">' + specs.map(s => '<option value="' + s.type + '">' + s.type + ' · ' + s.label + '</option>').join('') + '</optgroup>';
+  }
+  typeSel.innerHTML = html;
+}
+function openRuleDrawer(index = -1) {
+  if (errors.rule) return toast(errors.rule, true);
+  populateRuleDrawerOptions();
+  ruleDrawerIndex = index;
+  ruleDrawerDirty = false;
+  if (el('ruleDrawerDirtyGuard')) el('ruleDrawerDirtyGuard').hidden = true;
+  const isEdit = index >= 0 && rulePolicies[index] && rulePolicies[index].mode !== 'comment';
+  const row = isEdit ? rulePolicies[index] : {
+    type: 'DOMAIN-SUFFIX',
+    value: '',
+    target: groupPolicies[0]?.name || 'DIRECT',
+    noResolve: false,
+    enabled: true,
+    note: '',
+    clients: ['mihomo', 'clash']
+  };
+  if (el('ruleDrawerTitle')) el('ruleDrawerTitle').textContent = isEdit ? '编辑规则 #' + (index + 1) : '新建分流规则';
+  if (el('rulePresetStrip')) el('rulePresetStrip').hidden = isEdit;
+  if (el('rdPositionWrap')) el('rdPositionWrap').hidden = isEdit;
+  if (el('rdSaveAndNextBtn')) el('rdSaveAndNextBtn').hidden = isEdit;
+  el('rdType').value = row.type || 'DOMAIN-SUFFIX';
+  if (!el('rdType').value) {
+    el('rdType').innerHTML += '<option value="' + escapeText(row.type) + '">' + escapeText(row.type) + '</option>';
+    el('rdType').value = row.type;
+  }
+  el('rdValue').value = row.value || '';
+  el('rdTarget').value = row.target || (groupPolicies[0]?.name || 'DIRECT');
+  el('rdNote').value = row.note !== undefined ? row.note : parseRuleCommentMeta(row.comment).note;
+  el('rdEnabled').checked = row.enabled !== false;
+  el('rdNoResolve').checked = !!row.noResolve;
+  const clients = Array.isArray(row.clients) && row.clients.length ? row.clients : ['mihomo', 'clash'];
+  el('rdClientMihomo').checked = clients.includes('mihomo');
+  el('rdClientClash').checked = clients.includes('clash');
+  if (el('rdPosition')) el('rdPosition').value = 'before-match';
+  renderQuickTargetChips();
+  onRuleDrawerTypeChange(false);
+  ruleDrawerDirty = false;
+  el('ruleEditorModal')?.classList?.add('open');
+  setTimeout(() => (row.type === 'MATCH' ? el('rdTarget') : el('rdValue'))?.focus?.(), 60);
+}
+function renderQuickTargetChips() {
+  const wrap = el('rdQuickTargets');
+  if (!wrap) return;
+  const list = ['DIRECT', 'REJECT', 'REJECT-DROP', ...groupPolicies.slice(0, 5).map(g => g.name)];
+  wrap.innerHTML = [...new Set(list)].map(t => '<button type="button" class="preset-btn" onclick="el(\\'rdTarget\\').value=this.textContent;onRuleDrawerFieldChange()">' + escapeText(t) + '</button>').join('');
+}
+function applyRulePreset(type, value, target, noResolve = false) {
+  el('rdType').value = type;
+  el('rdValue').value = value;
+  el('rdTarget').value = target === 'Proxy' && groupPolicies[0] ? groupPolicies[0].name : target;
+  el('rdNoResolve').checked = !!noResolve;
+  onRuleDrawerTypeChange(true);
+  if (!value) el('rdValue')?.focus?.();
+}
+function onRuleDrawerTypeChange(markModified = true) {
+  const type = el('rdType').value;
+  const spec = RULE_TYPE_SPECS.find(s => s.type === type) || { label: type, valueLabel: '匹配内容', placeholder: '', needsValue: type !== 'MATCH', supportsNoResolve: false, hint: '' };
+  if (el('rdTypeHint')) el('rdTypeHint').textContent = spec.hint || '';
+  if (el('rdValueWrap')) el('rdValueWrap').hidden = !spec.needsValue;
+  if (el('rdValueLabel')) el('rdValueLabel').textContent = (spec.valueLabel || '匹配内容') + (spec.needsValue ? ' *' : '');
+  if (el('rdValue')) el('rdValue').placeholder = spec.placeholder || '';
+  if (!spec.needsValue) el('rdValue').value = '';
+  if (el('rdNoResolveWrap')) el('rdNoResolveWrap').hidden = !spec.supportsNoResolve;
+  if (!spec.supportsNoResolve) el('rdNoResolve').checked = false;
+  const hintsWrap = el('rdValueHints');
+  if (hintsWrap) {
+    let hints = [];
+    if (type === 'RULE-SET') hints = ruleProviderPolicies.map(p => p.name);
+    else if (type === 'GEOIP') hints = ['CN', 'LAN', 'PRIVATE'];
+    else if (type === 'GEOSITE') hints = ['cn', 'geolocation-!cn', 'category-ads-all'];
+    else if (type === 'NETWORK') hints = ['tcp', 'udp'];
+    hintsWrap.innerHTML = hints.slice(0, 10).map(h => '<button type="button" class="preset-btn" onclick="el(\\'rdValue\\').value=this.textContent;onRuleDrawerFieldChange()">' + escapeText(h) + '</button>').join('');
+  }
+  onRuleDrawerFieldChange(markModified);
+}
+function draftRuleFromDrawer() {
+  const clients = [];
+  if (el('rdClientMihomo').checked) clients.push('mihomo');
+  if (el('rdClientClash').checked) clients.push('clash');
+  const type = el('rdType').value.trim().toUpperCase();
+  return {
+    mode: 'form',
+    type,
+    value: type === 'MATCH' ? '' : el('rdValue').value.trim(),
+    target: el('rdTarget').value.trim(),
+    noResolve: type === 'MATCH' ? false : el('rdNoResolve').checked,
+    enabled: el('rdEnabled').checked,
+    note: el('rdNote').value.trim(),
+    clients: clients.length ? clients : ['mihomo', 'clash']
+  };
+}
+function onRuleDrawerFieldChange(markModified = true) {
+  if (markModified) ruleDrawerDirty = true;
+  const draft = draftRuleFromDrawer();
+  const cmt = buildRuleComment(draft);
+  const line = serializeRuleClient(draft);
+  const quoted = quoteRuleLine(line);
+  if (el('rdYamlPreview')) el('rdYamlPreview').textContent = (draft.enabled ? '  - ' : '  # [disabled] ') + quoted + cmt;
+  const valIssues = [];
+  if (/@clients=/i.test(draft.note)) valIssues.push({ level: 'error', message: '请通过客户端选项设置适用范围，备注不能包含 @clients=' });
+  if (draft.type !== 'MATCH' && !draft.value) valIssues.push({ level: 'error', message: '请填写匹配内容' });
+  if (!draft.target || draft.target.includes(',')) valIssues.push({ level: 'error', message: '请填写有效的目标策略（不能包含逗号）' });
+  const targets = new Set([...builtins, ...groupPolicies.map(g => g.name), ...policyNodes()]);
+  if (draft.target && !targets.has(draft.target)) valIssues.push({ level: 'error', message: '目标策略不存在：' + draft.target });
+  const providers = new Set(ruleProviderPolicies.map(r => r.name));
+  if (draft.type === 'RULE-SET' && draft.value && !providers.has(draft.value)) valIssues.push({ level: 'error', message: '引用的 Rule Provider 不存在：' + draft.value });
+  valIssues.push(...validateRuleFormat(draft));
+  if (!el('rdClientMihomo').checked && !el('rdClientClash').checked) valIssues.push({ level: 'error', message: '请至少选择一个适用客户端' });
+  const key = ruleIdentity(draft);
+  const dupAt = rulePolicies.findIndex((r, idx) => idx !== ruleDrawerIndex && r.mode !== 'comment' && ruleIdentity(r) === key);
+  if (dupAt >= 0) valIssues.push({ level: 'warn', message: '第 ' + (dupAt + 1) + ' 行已存在完全相同的规则' });
+  if (draft.type === 'MATCH') {
+    const otherMatch = conflictingMatch(rulePolicies, draft, ruleDrawerIndex);
+    if (otherMatch >= 0) valIssues.push({ level: 'error', message: '第 ' + (otherMatch + 1) + ' 行已有相同客户端的 MATCH 规则' });
+  }
+  const valBox = el('rdValidationBox');
+  if (valBox) {
+    if (valIssues.length) {
+      const hasErr = valIssues.some(x => x.level === 'error');
+      valBox.className = 'rule-notice-bar ' + (hasErr ? 'error' : 'warn');
+      valBox.innerHTML = '<div>' + valIssues.map(x => '• ' + escapeText(x.message)).join('<br>') + '</div>';
+      valBox.hidden = false;
+    } else {
+      valBox.hidden = true;
+    }
+  }
+  const compatBox = el('rdCompatBox');
+  if (compatBox) {
+    const compatReasons = draft.clients.includes('clash') ? ruleCompatibilityIssues(draft, providerMapFromPolicies(), 'clash') : [];
+    if (compatReasons.length) {
+      compatBox.innerHTML = '<div><b>多客户端兼容提醒：</b>' + escapeText(compatReasons.join('；')) + '</div>' +
+        '<button type="button" class="btn btn-sm" onclick="el(\\'rdClientClash\\').checked=false;el(\\'rdClientMihomo\\').checked=true;onRuleDrawerFieldChange()">仅勾选兼容客户端 (Mihomo)</button>';
+      compatBox.hidden = false;
+    } else {
+      compatBox.hidden = true;
+    }
+  }
+  return valIssues;
+}
+function saveRuleDrawer(addAnother = false) {
+  const issues = onRuleDrawerFieldChange(false);
+  const firstError = issues.find(x => x.level === 'error');
+  if (firstError) return toast(firstError.message, true);
+  const draft = draftRuleFromDrawer();
+  draft.comment = buildRuleComment(draft);
+  checkpoint();
+  if (ruleDrawerIndex >= 0 && rulePolicies[ruleDrawerIndex]) {
+    const rowNumber = ruleDrawerIndex + 1;
+    Object.assign(rulePolicies[ruleDrawerIndex], draft);
+    commitPolicy();
+    ruleDrawerDirty = false;
+    closeModal();
+    toast('已更新第 ' + rowNumber + ' 行规则');
+    return;
+  }
+  const pos = el('rdPosition')?.value || 'before-match';
+  let insertAt = insertionIndex();
+  if (draft.type === 'MATCH' || pos === 'bottom') insertAt = rulePolicies.length;
+  else if (pos === 'top') insertAt = 0;
+  rulePolicies.splice(insertAt, 0, draft);
+  commitPolicy();
+  ruleDrawerDirty = false;
+  if (addAnother) {
+    el('rdValue').value = '';
+    el('rdNote').value = '';
+    onRuleDrawerFieldChange(false);
+    el('rdValue')?.focus?.();
+    toast('已添加规则（第 ' + (insertAt + 1) + ' 行），可继续添加下一条');
+  } else {
+    closeModal();
+    toast('已添加新规则（第 ' + (insertAt + 1) + ' 行）');
+  }
+}
+function attemptCloseRuleDrawer() {
+  if (ruleDrawerDirty && el('ruleDrawerDirtyGuard')) {
+    el('ruleDrawerDirtyGuard').hidden = false;
+    return;
+  }
+  forceCloseRuleDrawer();
+}
+function forceCloseRuleDrawer() {
+  ruleDrawerDirty = false;
+  if (el('ruleDrawerDirtyGuard')) el('ruleDrawerDirtyGuard').hidden = true;
+  closeModal();
+}
+function openClientSupportModal() {
+  el('clientSupportModal')?.classList?.add('open');
+}
+
+// Rule Match Tester (Top-to-Bottom Execution Check)
+function toggleRuleTester() {
+  const bar = el('ruleTesterBar');
+  if (!bar) return;
+  bar.hidden = !bar.hidden;
+  if (!bar.hidden) el('ruleTestInput')?.focus?.();
+  else clearRuleMatchTest();
+}
+function clearRuleMatchTest() {
+  ruleTestMatchIndex = -1;
+  if (el('ruleTesterResult')) el('ruleTesterResult').textContent = '';
+  renderPolicies();
+}
+function ipv4ToNum(ip) {
+  const parts = String(ip).trim().split('.');
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const p of parts) {
+    if (!/^\\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    num = ((num << 8) | n) >>> 0;
+  }
+  return num;
+}
+function matchIPv4CIDR(ip, cidr) {
+  const [net, bitsStr] = String(cidr).split('/');
+  const ipNum = ipv4ToNum(ip), netNum = ipv4ToNum(net);
+  const bits = Number(bitsStr);
+  if (ipNum == null || netNum == null || !Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+  return (ipNum & mask) === (netNum & mask);
+}
+function runRuleMatchTest() {
+  const input = String(el('ruleTestInput')?.value || '').trim().toLowerCase();
+  if (!input) return toast('请输入要测试的域名或 IPv4 地址', true);
+  const isIPv4 = ipv4ToNum(input) !== null;
+  const skippedExternal = [];
+  const client = clientTarget === 'all' ? (el('previewClientSelect').value || 'mihomo') : clientTarget;
+  const providers = providerMapFromPolicies();
+  let hitIndex = -1;
+  for (let i = 0; i < rulePolicies.length; i++) {
+    const r = rulePolicies[i];
+    if (r.mode === 'comment' || r.enabled === false) continue;
+    if (!r.clients.includes(client) || ruleCompatibilityIssues(r, providers, client).length) continue;
+    const v = String(r.value || '').trim().toLowerCase();
+    if (r.type === 'MATCH') { hitIndex = i; break; }
+    if (r.type === 'RULE-SET' || r.type === 'GEOSITE' || r.type === 'GEOIP' || r.type === 'IP-ASN') {
+      skippedExternal.push('#' + (i + 1) + ' ' + r.type + '(' + r.value + ')');
+      continue;
+    }
+    if (!isIPv4) {
+      if (r.type === 'DOMAIN' && input === v) { hitIndex = i; break; }
+      if (r.type === 'DOMAIN-SUFFIX' && (input === v || input.endsWith('.' + v))) { hitIndex = i; break; }
+      if (r.type === 'DOMAIN-KEYWORD' && input.includes(v)) { hitIndex = i; break; }
+      if (r.type === 'DOMAIN-REGEX') {
+        try { if (domainPattern(r.value).test(input)) { hitIndex = i; break; } } catch (_) {}
+      }
+    } else if (r.type === 'IP-CIDR' && matchIPv4CIDR(input, v)) {
+      hitIndex = i; break;
+    }
+  }
+  ruleTestMatchIndex = hitIndex;
+  const res = el('ruleTesterResult');
+  if (hitIndex >= 0) {
+    const hit = rulePolicies[hitIndex];
+    if (res) res.innerHTML = '命中第 <b>#' + (hitIndex + 1) + '</b> 行：<code>' + escapeText(serializeRuleClient(hit)) + '</code> → 目标策略 <b>' + escapeText(hit.target) + '</b>' +
+      (skippedExternal.length ? ' <span style="color:var(--amber)">（注意：此前经过了需要外部数据库的规则：' + escapeText(skippedExternal.slice(0, 4).join('、')) + (skippedExternal.length > 4 ? ' 等' : '') + '）</span>' : '');
+    resetRuleFilters();
+    page = Math.floor(hitIndex / pageSize);
+    renderPolicies();
+    el('policyRow' + hitIndex)?.scrollIntoView?.({block:'center'});
+  } else {
+    if (res) res.textContent = '未命中任何本地可评估的规则' + (skippedExternal.length ? '（跳过了外部规则集/Geo 规则：' + skippedExternal.slice(0, 5).join('、') + '）' : '');
+    renderPolicies();
+  }
 }
 
 let editingIndex = -1;
@@ -3305,6 +4833,7 @@ function highlightYAMLLine(line) {
 
 function renderPreviewConfig(value) {
   const text = String(value || '');
+  if (!text) el('previewWarningsBanner').hidden = true;
   previewEditor.value = text;
   if (previewCode) previewCode.innerHTML = text.split(NL).map(highlightYAMLLine).join(NL);
 }
@@ -3328,7 +4857,7 @@ document.getElementById('healthInterval').value = initialPreferences.healthCheck
 function go(page) { location.hash = page; }
 function route() {
   const hash = (location.hash || '#overview').slice(1);
-  const page = ['overview', 'sources', 'strategy', 'output'].includes(hash) ? hash : 'overview';
+  const page = ['overview', 'sources', 'strategy', 'rules', 'output'].includes(hash) ? hash : 'overview';
   document.querySelectorAll('.view-page').forEach(function(p) { p.classList.toggle('active', p.dataset.page === page); });
   document.querySelectorAll('.nav-tab').forEach(function(t) { t.classList.toggle('active', t.dataset.page === page); });
   if (page === 'output') refreshPreview(true);
@@ -3791,7 +5320,8 @@ function syncTemplatePolicies() {
     if (/^[A-Za-z_][\\w.-]*\\s*:/.test(line)) skip = /^(proxy-groups|rules|rule-providers)\\s*:/.test(line);
     if (!skip) output.push(line);
   }
-  templateEditor.value = output.join(NL).trimEnd() + NL + 'proxy-groups:' + NL + groups + NL + 'rule-providers:' + NL + indentYAMLSection(providers,2) + NL + 'rules:' + NL + indentYAMLSection(rules,2) + NL;
+  const providerBlock = providers ? 'rule-providers:' + NL + indentYAMLSection(providers,2) + NL : '';
+  templateEditor.value = output.join(NL).trimEnd() + NL + 'proxy-groups:' + NL + groups + NL + providerBlock + 'rules:' + NL + indentYAMLSection(rules,2) + NL;
 }
 
 let templateTimer;
@@ -4011,6 +5541,9 @@ function setGroupSourcesFilter(idx, filterType) {
 function closeModal() {
   document.querySelectorAll('.modal-overlay').forEach(function(el) { el.classList.remove('open'); });
   editingIndex = -1;
+  ruleDrawerDirty = false;
+  ruleDrawerIndex = -1;
+  jumpTargetIndex = -1;
 }
 function openSmartImportModal() {
   editingIndex = -1;
@@ -4079,8 +5612,13 @@ async function importFullConfig(content) {
   renderSources();
   changeTab(tab);
   markDirty();
-  renderPreviewConfig(data.config);
-  renderConfigError('');
+  if (el('previewClientSelect').value === 'clash') {
+    clearTimeout(previewTimer);
+    await refreshPreview(true);
+  } else {
+    renderPreviewConfig(data.config);
+    renderConfigError('');
+  }
   toast('已导入完整配置：' + groupPolicies.length + ' 个代理组');
 }
 
@@ -4192,18 +5730,32 @@ function resetTemplate() {
 async function refreshPreview(silent) {
   const requestId = ++previewRequestId;
   const status = document.getElementById('previewStatus');
+  const client = el('previewClientSelect')?.value || 'mihomo';
+  renderPreviewConfig('');
   status.textContent = '服务端实时生成中…';
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({...workspaceRequestBody(), type:'preview'})
+      body: JSON.stringify({...workspaceRequestBody(), type:'preview', client})
     });
     const data = await res.json();
     if (!res.ok || !data.success) throw new Error(data.message || '生成失败');
     if (requestId !== previewRequestId) return;
     renderPreviewConfig(data.config);
     renderConfigError('');
+    if (el('previewHeaderLabel')) {
+      el('previewHeaderLabel').textContent = '动态装配结果 (' + (client === 'clash' ? 'Clash Classic / Premium 兼容模式' : 'Mihomo / Clash Verge Configuration') + ')';
+    }
+    const warnBanner = el('previewWarningsBanner');
+    if (warnBanner) {
+      if (Array.isArray(data.warnings) && data.warnings.length) {
+        warnBanner.innerHTML = '<div><b>客户端兼容提醒 (' + escapeText(client === 'clash' ? 'Clash Classic' : 'Mihomo') + ')：</b><br>' + data.warnings.map(w => '• ' + escapeText(w.message)).join('<br>') + '</div>';
+        warnBanner.hidden = false;
+      } else {
+        warnBanner.hidden = true;
+      }
+    }
     status.textContent = '已按当前编辑策略实时生成';
     if (!silent) toast('已重新生成配置预览');
   } catch (err) {
@@ -4290,15 +5842,24 @@ document.addEventListener('keydown', function(e) {
     e.preventDefault();
     saveWorkspace();
   } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-    const activeModal = document.querySelector('.modal-overlay.open');
+    const activeModal = document.querySelector?.('.modal-overlay.open');
     if (activeModal) {
       if (activeModal.id === 'smartImportModal') submitSmartImport();
       else if (activeModal.id === 'singleSubModal') submitSingleSub();
       else if (activeModal.id === 'editModal') submitEdit();
       else if (activeModal.id === 'rawModal') applyRawEditor();
+      else if (activeModal.id === 'ruleEditorModal') saveRuleDrawer(false);
+      else if (activeModal.id === 'jumpRowModal') submitJumpRow();
     }
   } else if (e.key === 'Escape') {
-    closeModal();
+    const activeModal = document.querySelector?.('.modal-overlay.open');
+    if (activeModal && activeModal.id === 'ruleEditorModal') attemptCloseRuleDrawer();
+    else closeModal();
+  } else if (e.key === '/' && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)) {
+    if (location.hash === '#rules') {
+      e.preventDefault();
+      el('policyQuery')?.focus?.();
+    }
   }
 });
 addEventListener('beforeunload', e => {

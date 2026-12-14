@@ -126,7 +126,7 @@ async function loadPanel(env) {
 	const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 	const elements = new Map();
 	const element = () => ({
-		value: '', checked: false, innerHTML: '', textContent: '',
+		value: '', checked: false, innerHTML: '', textContent: '', hidden: false, dataset: {},
 		classList: { add() {}, remove() {}, toggle() {} },
 		addEventListener() {}, setAttribute() {},
 		querySelector() { return element(); }
@@ -454,4 +454,321 @@ test('concurrent saves serialize changes and stale previews cannot overwrite sub
 	assert.deepEqual(starts, ['workspace','preview','workspace']);
 	assert.match(JSON.parse(env.data.get('CONFIG.json')).rules,/example.com,Manual/);
 	assert.equal(document.getElementById('previewEditor').value,'');
+});
+
+test('rule drawer supports creation, editing, duplication, format validation, and dirty close guard', async () => {
+	const env = createEnv();
+	const { client, panel, document } = await loadPanel(env);
+	await panel.importFullConfig(fixture);
+	const run = code => vm.runInContext(code, client);
+
+	// Format validation catches bad IP-CIDR and domain with protocol before saving
+	run(`openRuleDrawer(-1); el('rdType').value = 'IP-CIDR'; onRuleDrawerTypeChange(true); el('rdValue').value = 'not-an-ip'; el('rdTarget').value = 'Manual';`);
+	assert.ok(run(`onRuleDrawerFieldChange(true)`).some(x => x.level === 'error' && x.message.includes('IP-CIDR')));
+	// Dirty guard blocks accidental close and reveals confirmation banner
+	run(`attemptCloseRuleDrawer()`);
+	assert.equal(document.getElementById('ruleDrawerDirtyGuard').hidden, false);
+	run(`forceCloseRuleDrawer()`);
+	assert.equal(document.getElementById('ruleDrawerDirtyGuard').hidden, true);
+
+	// Create valid rule via drawer before MATCH
+	run(`openRuleDrawer(-1); el('rdType').value = 'DOMAIN-SUFFIX'; onRuleDrawerTypeChange(true);
+		el('rdValue').value = 'openai.com'; el('rdTarget').value = 'Manual'; el('rdNote').value = 'AI 流量';
+		el('rdClientMihomo').checked = true; el('rdClientClash').checked = false; saveRuleDrawer(false);`);
+	const rulesList = () => plain(run('rulePolicies'));
+	const createdIndex = rulesList().findIndex(r => r.value === 'openai.com');
+	assert.ok(createdIndex >= 0);
+	assert.equal(rulesList()[createdIndex].note, 'AI 流量');
+	assert.deepEqual(rulesList()[createdIndex].clients, ['mihomo']);
+	assert.ok(createdIndex < rulesList().findIndex(r => r.type === 'MATCH'));
+
+	// Edit existing rule and duplicate it
+	run(`openRuleDrawer(${createdIndex}); el('rdTarget').value = 'Ads'; el('rdEnabled').checked = false; saveRuleDrawer(false);`);
+	assert.equal(rulesList()[createdIndex].target, 'Ads');
+	assert.equal(rulesList()[createdIndex].enabled, false);
+	run(`insertPolicy(${createdIndex}, true)`);
+	assert.equal(rulesList()[createdIndex + 1].value, 'openai.com');
+	assert.equal(rulesList()[createdIndex + 1].target, 'Ads');
+});
+
+test('batch enable/disable, target/client partial failures, and delete confirmation preserve existing config', async () => {
+	const env = createEnv();
+	const { client, panel, document } = await loadPanel(env);
+	await panel.importFullConfig(fixture.replace('  - GEOIP,CN,Local', '  - GEOSITE,cn,Local\n  - GEOIP,CN,Local'));
+	const run = code => vm.runInContext(code, client);
+
+	// Batch disable selected rules and verify disabled rules are omitted from active Clash rules output
+	run(`selectRows(true); batchEnable(false);`);
+	assert.ok(run(`rulePolicies.every(r => r.enabled === false)`));
+	await panel.saveWorkspace(true);
+	const disabledOutput = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	assert.deepEqual(plain(api.parsedYAMLSection(disabledOutput, 'rules')), []);
+
+	// Re-enable all, reload, and verify partial failure when changing clients to Clash Classic on GEOSITE rule
+	run(`selectRows(true); batchEnable(true);`);
+	run(`selectRows(true); el('batchClientScope').value = 'clash'; batchClients();`);
+	assert.match(document.getElementById('batchResultBanner').innerHTML, /跳过不兼容 1 条/);
+	assert.match(document.getElementById('batchResultBanner').innerHTML, /Clash Classic 不支持规则类型 GEOSITE/);
+	// The GEOSITE rule must retain its original Mihomo+Clash scope instead of being corrupted or dropped
+	const geositeRule = plain(run(`rulePolicies.find(r => r.type === 'GEOSITE')`));
+	assert.deepEqual(geositeRule.clients, ['mihomo', 'clash']);
+
+	// Partial failure when setting REJECT-DROP on rules that include Clash Classic scope
+	run(`selectRows(true); el('batchTarget').value = 'REJECT-DROP'; batchTarget();`);
+	assert.match(document.getElementById('batchResultBanner').innerHTML, /不支持动作 REJECT-DROP/);
+	assert.equal(plain(run(`rulePolicies.find(r => r.type === 'DOMAIN-SUFFIX')`)).target, 'Service 21');
+
+	// Batch delete confirmation guard & undo
+	run(`selectRows(true); requestBatchDelete();`);
+	assert.equal(document.getElementById('batchDeleteConfirm').hidden, false);
+	assert.match(document.getElementById('batchDeleteConfirmText').textContent, /包含兜底 MATCH 规则/);
+	run(`confirmBatchDelete()`);
+	assert.equal(run(`rulePolicies.length`), 0);
+	run(`undoPolicy()`);
+	assert.equal(run(`rulePolicies.length`), 6);
+});
+
+test('priority jump modal, sort mode guard, and rule match tester reflect exact execution order', async () => {
+	const env = createEnv();
+	const { client, panel, document } = await loadPanel(env);
+	await panel.importFullConfig(fixture);
+	const run = code => vm.runInContext(code, client);
+
+	// Sorting by type disables accidental reordering while preserving global indices
+	run(`el('ruleSortMode').value = 'type'; changeSortMode('type');`);
+	assert.equal(document.getElementById('orderNoticeBar').hidden, false);
+	run(`el('ruleSortMode').value = 'order'; changeSortMode('order');`);
+	assert.equal(document.getElementById('orderNoticeBar').hidden, true);
+
+	// Jump row #4 (GEOIP,CN,Local) to #1 and save
+	run(`openJumpRowModal(3); el('jumpRowInput').value = '1'; submitJumpRow();`);
+	assert.equal(run(`rulePolicies[0].type`), 'GEOIP');
+	await panel.saveWorkspace(true);
+	const output = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	assert.equal(plain(api.parsedYAMLSection(output, 'rules'))[0], 'GEOIP,CN,Local');
+
+	// Rule match tester evaluates active rules top-to-bottom and skips disabled rules
+	run(`el('ruleTestInput').value = 'sub.service.example'; runRuleMatchTest();`);
+	assert.match(document.getElementById('ruleTesterResult').innerHTML, /DOMAIN-SUFFIX,service\.example,Service 21/);
+	run(`toggleRuleEnabled(1, false); el('ruleTestInput').value = '192.168.10.20'; runRuleMatchTest();`);
+	assert.match(document.getElementById('ruleTesterResult').innerHTML, /IP-CIDR,192\.168\.0\.0\/16,Local,no-resolve/);
+});
+
+test('multi-client generation and compatibility warnings handle Mihomo vs Clash Classic without silent drops', async () => {
+	const env = createEnv();
+	const compatFixture = fixture
+		.replace('    behavior: domain\n', '    behavior: domain\n    format: mrs\n')
+		.replace('  - DOMAIN-SUFFIX,service.example,Service 21', '  - DOMAIN-SUFFIX,service.example,Service 21 # @clients=mihomo\n  - GEOSITE,cn,Local\n  - DOMAIN-SUFFIX,reject.example,REJECT-DROP');
+	const workspace = plain(api.workspaceFromConfig(compatFixture));
+	assert.equal((await post(env, { type: 'workspace', ...workspace })).status, 200);
+
+	// Mihomo (default) includes mrs provider, GEOSITE, REJECT-DROP, and mihomo-scoped rules
+	const mihomoRes = await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env);
+	assert.equal(mihomoRes.status, 200);
+	const mihomoYAML = await mihomoRes.text();
+	const mihomoRules = plain(api.parsedYAMLSection(mihomoYAML, 'rules'));
+	assert.ok(mihomoRules.some(r => r.startsWith('GEOSITE,cn,Local')));
+	assert.ok(mihomoRules.some(r => r.endsWith(',REJECT-DROP')));
+	assert.ok(mihomoRules.some(r => r.includes('service.example')));
+
+	// Clash Classic preview & subscription report incompatibilities explicitly and omit unsafe entries
+	const previewRes = await post(env, { type: 'preview', ...workspace, client: 'clash' });
+	assert.equal(previewRes.status, 200);
+	const previewJson = await previewRes.json();
+	assert.ok(previewJson.warnings.some(w => w.message.includes('GEOSITE')));
+	assert.ok(previewJson.warnings.some(w => w.message.includes('REJECT-DROP')));
+	assert.ok(previewJson.warnings.some(w => w.message.includes('mrs')));
+	assert.ok(previewJson.warnings.some(w => w.message.includes('vless')));
+	const clashRules = plain(api.parsedYAMLSection(previewJson.config, 'rules'));
+	assert.ok(!clashRules.some(r => r.startsWith('GEOSITE')));
+	assert.ok(!clashRules.some(r => r.endsWith(',REJECT-DROP')));
+	assert.ok(!clashRules.some(r => r.includes('service.example')));
+	assert.equal(api.parsedYAMLSection(previewJson.config, 'rule-providers', null), null);
+
+	const clashRes = await api.worker.fetch(new Request('https://worker.example/sub?token=guest&client=clash'), env);
+	assert.equal(clashRes.status, 200);
+	assert.ok(decodeURIComponent(clashRes.headers.get('x-config-warnings') || '').includes('GEOSITE'));
+});
+
+test('legacy rules and disabled/client-scoped YAML round-trip cleanly across save and reload', async () => {
+	const env = createEnv();
+	const legacyFixture = fixture.replace(
+		'  - DOMAIN-SUFFIX,service.example,Service 21',
+		'  # [disabled] DOMAIN-SUFFIX,paused.example,Local # pause note @clients=mihomo\n  - DOMAIN-SUFFIX,service.example,Service 21'
+	);
+	const workspace = plain(api.workspaceFromConfig(legacyFixture));
+	assert.equal((await post(env, { type: 'workspace', ...workspace })).status, 200);
+
+	const { client, panel } = await loadPanel(env);
+	const rules = plain(vm.runInContext('rulePolicies', client));
+	const paused = rules.find(r => r.value === 'paused.example');
+	assert.equal(paused.enabled, false);
+	assert.equal(paused.note, 'pause note');
+	assert.deepEqual(paused.clients, ['mihomo']);
+
+	const activeRule = rules.find(r => r.value === 'service.example');
+	assert.equal(activeRule.enabled, true);
+	assert.deepEqual(activeRule.clients, ['mihomo', 'clash']);
+
+	// Saving and reloading preserves disabled rule without emitting it to active Clash YAML
+	await panel.saveWorkspace(true);
+	const downloaded = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	const activeOut = plain(api.parsedYAMLSection(downloaded, 'rules'));
+	assert.ok(!activeOut.some(r => r.includes('paused.example')));
+	assert.match(downloaded, /# \[disabled\] DOMAIN-SUFFIX,paused\.example,Local # pause note @clients=mihomo/);
+});
+
+test('invalid active rule values and providers never replace a working workspace', async () => {
+	const env = createEnv();
+	const workspace = plain(api.workspaceFromConfig(fixture));
+	const save = preferences => post(env, { ...workspace, type: 'workspace', preferences: { ...workspace.preferences, ...preferences } });
+	assert.equal((await save({})).status, 200);
+	const saved = [...env.data];
+	for (const rule of ['IP-CIDR,300.1.2.3/32', 'IP-CIDR6,bad:::ip/64', 'DST-PORT,9000-8000', 'DOMAIN,https://bad.example', 'DOMAIN,a,b', 'NETWORK,http']) {
+		assert.equal((await save({ rules: `- ${rule},DIRECT` })).status, 400, rule);
+	}
+	assert.equal((await save({ ruleProviders: 'china: {type: http, behavior: domain, url: ""}' })).status, 400);
+	assert.deepEqual([...env.data], saved);
+	assert.equal((await save({ rules: '- IP-CIDR6,::ffff:192.0.2.1/128,DIRECT\n- DST-PORT,80/443/8000-9000,DIRECT' })).status, 200);
+});
+
+test('editor selection follows an edited row and stale delete confirmations cannot delete a new selection', async () => {
+	const { client, panel, document } = await loadPanel(createEnv());
+	await panel.importFullConfig(fixture);
+	const run = code => vm.runInContext(code, client);
+	run(`selectRows(true,0); openRuleDrawer(0); el('rdTarget').value='Ads'; saveRuleDrawer()`);
+	assert.match(document.getElementById('toast').textContent, /第 1 行/);
+	run(`batchEnable(false)`);
+	assert.equal(run('rulePolicies[0].enabled'), false);
+	run(`selectRows(true,1); requestBatchDelete(); selectCurrentPage(); confirmBatchDelete()`);
+	assert.equal(run('rulePolicies.length'), 5);
+	run(`selectRows(false); selectRows(true,2); changeSortMode('target'); batchMoveSelected(); movePolicy(2,0)`);
+	assert.equal(run('rulePolicies[2].type'), 'IP-CIDR');
+	run(`changeSortMode('order'); selectRows(true,4); batchMoveSelected()`);
+	assert.equal(run('rulePolicies.at(-1).type'), 'MATCH');
+});
+
+test('scoped and disabled rules are distinct on paste and matching follows client output', async () => {
+	const { client, panel, document } = await loadPanel(createEnv());
+	await panel.importFullConfig(fixture);
+	const run = code => vm.runInContext(code, client);
+	document.getElementById('pasteInput').value = [
+		'# [disabled] DOMAIN,one.test,Ads', 'DOMAIN,one.test,Ads # @clients=mihomo',
+		'DOMAIN,one.test,Ads # @clients=clash', 'DOMAIN,two.test,REJECT-DROP',
+		'DOMAIN,three.test,Ads # @clients=mihomo'
+	].join('\n');
+	run('pasteRules()');
+	assert.equal(run(`rulePolicies.filter(r=>r.value==='one.test').length`), 3);
+	run(`changeClientTarget('clash')`);
+	for (const input of ['two.test', 'three.test']) {
+		document.getElementById('ruleTestInput').value = input;
+		run('runRuleMatchTest()');
+		assert.match(document.getElementById('ruleTesterResult').innerHTML, /MATCH,CatchAll/);
+	}
+});
+
+test('Classic removes unsupported providers even without an active reference and preserves supported ones', async () => {
+	const env = createEnv();
+	const workspace = plain(api.workspaceFromConfig(fixture));
+	workspace.preferences.ruleProviders += '\n  extra: {type: http, url: https://rules.example/extra.mrs, behavior: domain, format: mrs}';
+	workspace.preferences.rules += '\n  - RULE-SET,extra,DIRECT # @clients=mihomo';
+	const result = await (await post(env, { ...workspace, type: 'preview', client: 'clash' })).json();
+	assert.deepEqual(Object.keys(api.parsedYAMLSection(result.config, 'rule-providers')), ['china']);
+	assert.equal(result.stats.omittedByClient, 1);
+	assert.match(result.config, /RULE-SET,china,Local/);
+});
+
+test('KV outages and malformed settings are not treated as a fresh workspace', async () => {
+	for (const failRead of [false, true]) {
+		const env = createEnv();
+		env.data.set('CONFIG.json', '{incomplete');
+		if (failRead) env.KV.get = async () => { throw new Error('offline'); };
+		for (const path of ['test?manage', 'sub?token=guest']) {
+			assert.equal((await api.worker.fetch(new Request('https://worker.example/' + path), env)).status, 503);
+		}
+		assert.equal((await post(env, { type: 'workspace', ...api.workspaceFromConfig(fixture) })).status, 503);
+		assert.deepEqual([...env.data], [['CONFIG.json', '{incomplete']]);
+	}
+});
+
+test('client-specific fallbacks do not shadow each other and empty output stays valid on reimport', async () => {
+	const env = createEnv();
+	const { client, panel, document } = await loadPanel(env);
+	const run = code => vm.runInContext(code, client);
+	await panel.importFullConfig(fixture.replace('  - MATCH,CatchAll', '  - MATCH,CatchAll # @clients=mihomo'));
+	document.getElementById('pasteInput').value = 'MATCH,Ads # @clients=clash';
+	run('pasteRules()');
+	assert.doesNotMatch(document.getElementById('policyRows').innerHTML, /位于 MATCH/);
+	await panel.saveWorkspace(true);
+	for (const [target, name] of [['clash', 'Ads'], ['mihomo', 'CatchAll']]) {
+		const response = await api.worker.fetch(new Request('https://worker.example/guest?client=' + target), env);
+		assert.deepEqual(plain(api.parsedYAMLSection(await response.text(), 'rules')).filter(r => r.startsWith('MATCH,')), ['MATCH,' + name]);
+	}
+	run('selectRows(true); batchEnable(false)');
+	await panel.saveWorkspace(true);
+	const disabled = await (await api.worker.fetch(new Request('https://worker.example/guest'), env)).text();
+	await panel.importFullConfig(disabled);
+	assert.equal(run('rulePolicies.filter(r=>r.enabled === false).length'), 6);
+	run('selectRows(true); deleteRows()');
+	await panel.saveWorkspace(true);
+	const empty = await (await api.worker.fetch(new Request('https://worker.example/guest'), env)).text();
+	assert.match(empty, /\nrules: \[\]\s*$/);
+});
+
+test('switching preview client invalidates the old download immediately, including during import', async () => {
+	const env = createEnv();
+	const { client, panel, document } = await loadPanel(env);
+	const output = document.getElementById('previewEditor');
+	const config = fixture.replace('Service 21\n  - RULE-SET', 'Service 21 # @clients=mihomo\n  - RULE-SET');
+	await panel.importFullConfig(config);
+	assert.match(output.value, /service\.example/);
+	document.getElementById('previewClientSelect').value = 'clash';
+	const next = panel.refreshPreview();
+	assert.equal(output.value, '');
+	await next;
+	assert.doesNotMatch(output.value, /service\.example/);
+	await panel.importFullConfig(config);
+	assert.doesNotMatch(output.value, /service\.example/);
+	await panel.refreshPreview();
+	assert.match(output.value, /MATCH,CatchAll/);
+	client.fetch = async () => { throw new Error('offline'); };
+	await panel.refreshPreview(true);
+	assert.equal(document.getElementById('previewWarningsBanner').hidden, true);
+	assert.equal(output.value, '');
+});
+
+test('quoted names keep notes and client scope after edit, save and reload', async () => {
+	const env = createEnv();
+	const { client, panel } = await loadPanel(env);
+	await panel.importFullConfig(fixture.replaceAll('Service 21', "Team's Proxy").replace("Team's Proxy\n  - RULE-SET", "Team's Proxy # my note @clients=mihomo\n  - RULE-SET"));
+	vm.runInContext(`openRuleDrawer(0); saveRuleDrawer();`, client);
+	await panel.saveWorkspace(true);
+	const reloaded = await loadPanel(env);
+	const row = vm.runInContext('rulePolicies[0]', reloaded.client);
+	assert.equal(row.target, "Team's Proxy");
+	assert.equal(row.note, 'my note');
+	assert.deepEqual(plain(row.clients), ['mihomo']);
+});
+
+test('editing a selected rule out of a filter keeps it safe from later batch deletes', async () => {
+	const { client, panel } = await loadPanel(createEnv());
+	await panel.importFullConfig(fixture);
+	const run = code => vm.runInContext(code, client);
+	run(`el('ruleStatusFilter').value='enabled'; filterPolicies(); selectRows(true,0); toggleRuleEnabled(0,false);
+		selectRows(true,1); requestBatchDelete(); confirmBatchDelete()`);
+	assert.equal(run('rulePolicies.length'), 4);
+	assert.equal(run('rulePolicies[0].value'), 'service.example');
+	assert.equal(run('rulePolicies[0].enabled'), false);
+});
+
+test('Mihomo inline regex flags work and typos cannot broaden rule scope', async () => {
+	const env = createEnv();
+	const { client, panel, document } = await loadPanel(env);
+	await panel.importFullConfig(fixture.replace('  - MATCH,CatchAll', '  - DOMAIN-REGEX,(?i)^FOO[.]example$,Ads # @clients=mihomo\n  - MATCH,CatchAll'));
+	vm.runInContext(`el('ruleTestInput').value='foo.example';runRuleMatchTest()`, client);
+	assert.match(document.getElementById('ruleTesterResult').innerHTML, /DOMAIN-REGEX/);
+	const body = panel.workspaceRequestBody();
+	body.preferences.rules = '- MATCH,DIRECT # @clients=clas';
+	assert.equal((await post(env, body)).status, 400);
+	assert.equal(env.data.size, 0);
 });
