@@ -1483,7 +1483,8 @@ if (el('healthInterval')) el('healthInterval').value = initialPreferences.health
 
 // Routing
 const PAGE_HEADERS = {
-  overview: ['仪表盘', '订阅链接、工作区统计与快捷入口'],
+  overview: ['仪表盘', '工作区统计与快捷入口'],
+  tokens: ['Token 管理', '管理订阅链接、授权来源和启停状态'],
   sources: ['来源库', '管理远程订阅链接、协议节点与完整配置导入'],
   strategy: ['生成策略', '控制代理组、健康检查与基础 YAML 模板'],
   rules: ['规则管理', '可视化分流规则编排、排序与多客户端兼容校验'],
@@ -1493,7 +1494,7 @@ const PAGE_HEADERS = {
 function go(pageName) { location.hash = pageName; }
 function route() {
   const hash = (location.hash || '#overview').slice(1);
-  const pageName = ['overview', 'sources', 'strategy', 'rules', 'output'].includes(hash) ? hash : 'overview';
+  const pageName = ['overview', 'tokens', 'sources', 'strategy', 'rules', 'output'].includes(hash) ? hash : 'overview';
   document.querySelectorAll('.view-page').forEach(function (p) { p.classList.toggle('active', p.dataset.page === pageName); });
   document.querySelectorAll('.nav-tab').forEach(function (t) { t.classList.toggle('active', t.dataset.page === pageName); });
   const meta = PAGE_HEADERS[pageName];
@@ -1502,6 +1503,7 @@ function route() {
     if (el('pageHeaderSub')) el('pageHeaderSub').textContent = meta[1];
   }
   if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+  if (pageName === 'tokens') el('tokenReload').click();
   if (pageName === 'output') refreshPreview(true);
 }
 if (typeof addEventListener === 'function') addEventListener('hashchange', route);

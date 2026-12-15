@@ -1,7 +1,7 @@
 function publicToken({ id, name, enabled, rev, generation, acl }) {
 	return { id, name, enabled, rev, generation, acl };
 }
-async function manualNodes(env, ws, previous) {
+async function sourceEntries(env, ws, previous) {
 	const input = normalizeInput(parseInput(ws.sources ?? sourcesFromConfig(ws.activeTemplate)));
 	const nodes = [];
 	const seen = new Set();
@@ -13,17 +13,24 @@ async function manualNodes(env, ws, previous) {
 		if (!seen.has(id)) nodes.push({ id, name, node, fingerprint });
 		seen.add(id);
 	}
+	for (const { url, name } of input.providers) {
+		const fingerprint = await mac(env.IDENTITY_KEY, 'provider:' + JSON.stringify([url, name]));
+		const id = previous ? previous.get(fingerprint) || crypto.randomUUID() : ws.identities?.[fingerprint] || fingerprint;
+		nodes.push({ id, name: name || new URL(url).hostname, node: url + '#' + encodeURIComponent(name), fingerprint, remote: true });
+	}
 	return nodes;
 }
 async function catalog(env, pointer) {
 	const ws = await snapshot(env, pointer);
-	const nodes = await manualNodes(env, ws);
-	return { nodes, enabled: normalizePreferences(ws.settings).useNodes, rev: pointer?.rev || 0 };
+	const nodes = await sourceEntries(env, ws);
+	const { useNodes, useSubscriptions } = normalizePreferences(ws.settings);
+	return { nodes: nodes.filter(n => !n.remote), providers: nodes.filter(n => n.remote), enabled: useNodes, useSubscriptions, rev: pointer?.rev || 0 };
 }
 function permitted(cat, acl) {
-	if (!cat.enabled || !Array.isArray(acl?.ids) || !['only','except'].includes(acl.mode)) return [];
+	if (!Array.isArray(acl?.ids) || !['only','except'].includes(acl.mode)) return [];
 	if (acl.mode === 'except' && acl.ids.some(id => !cat.nodes.some(n => n.id === id))) return [];
-	return cat.nodes.filter(n => acl.ids.includes(n.id) === (acl.mode === 'only'));
+	const nodes = cat.enabled ? cat.nodes.filter(n => acl.ids.includes(n.id) === (acl.mode === 'only')) : [];
+	return cat.useSubscriptions ? nodes.concat(cat.providers.filter(p => acl.providers?.includes(p.id))) : nodes;
 }
 async function tokenAPI(state, authenticated, request, path, data, pointer) {
 	const { env } = state;
@@ -42,7 +49,7 @@ async function tokenAPI(state, authenticated, request, path, data, pointer) {
 	const cat = method === 'GET' || refresh || preview || data.acl !== undefined ? await catalog(env, pointer) : null;
 	return authenticated(async tx => {
 		if (cat && (await tx.get('workspace'))?.key !== pointer?.key) return problem(409, '目录已变化');
-		if (path === '/api/catalog' || refresh) return jsonResponse({ rev: cat.rev, enabled: cat.enabled, nodes: cat.nodes.map(({id,name}) => ({id,name})) });
+		if (path === '/api/catalog' || refresh) return jsonResponse({ rev: cat.rev, enabled: cat.enabled, useSubscriptions: cat.useSubscriptions, providers: cat.providers.map(({id,name}) => ({id,name})), nodes: cat.nodes.map(({id,name}) => ({id,name})) });
 		if (method === 'GET') {
 			const tokens = Array.from((await tx.list({ prefix: 'token:' })).values(), t => ({ ...publicToken(t), count: t.enabled ? permitted(cat, t.acl).length : 0 }));
 			return jsonResponse({ tokens, rev: cat.rev });
@@ -58,7 +65,8 @@ async function tokenAPI(state, authenticated, request, path, data, pointer) {
 		if (preview || data.acl !== undefined) {
 			if (request.headers.get('X-Catalog-Version') !== String(cat.rev) || request.headers.get('X-Workspace-Version') !== String(cat.rev)) return problem(409, '请重新加载目录并确认权限');
 			const acl = data.acl;
-			if (!['only','except'].includes(acl?.mode) || !Array.isArray(acl.ids) || Object.keys(acl).length !== 2 || acl.ids.some(x => !cat.nodes.some(n => n.id === x))) return problem(400, '无效的节点权限');
+			if (!['only','except'].includes(acl?.mode) || !Array.isArray(acl.ids) || Object.keys(acl).some(k => !['mode','ids','providers'].includes(k)) ||
+				(acl.providers !== undefined && (!Array.isArray(acl.providers) || acl.providers.some(x => !cat.providers.some(p => p.id === x)))) || acl.ids.some(x => !cat.nodes.some(n => n.id === x))) return problem(400, '无效的节点权限');
 			if (preview) return jsonResponse({ ids: permitted(cat, acl).map(n => n.id) });
 		}
 		if (method === 'DELETE') {
@@ -92,7 +100,7 @@ async function download({ db, env }, url) {
 		const before = await check();
 		if (!before) return problem(404);
 		const allowed = permitted(await catalog(env, before.pointer), before.token.acl);
-		if (!allowed.length) return problem(403, '无授权节点');
+		if (!allowed.length) return problem(403, '无可用来源，请检查 Token 的订阅源、节点授权和生成策略');
 		const source = allowed.map(({ node }) => typeof node === 'string' ? node : JSON.stringify(node)).join('\n');
 		const output = buildClashConfigWithReport(source, DEFAULT_CONFIG, DEFAULT_PREFERENCES, { client: url.searchParams.get('client') }).config;
 		const after = await check();

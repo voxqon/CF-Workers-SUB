@@ -2,7 +2,7 @@ import { pbkdf2Sync, randomBytes } from 'node:crypto';
 export function settings(iterations = 100000) {
  const salt = randomBytes(16);
  const digest = pbkdf2Sync('test-password',salt,iterations,32,'sha256');
- return { PUBLIC_ORIGIN:'https://worker.example', ADMIN_USER:'tester', ADMIN_EPOCH:'1', ADMIN_VERIFIER:`pbkdf2-sha256$${iterations}$${salt.toString('base64url')}$${digest.toString('base64url')}`, TOKEN_PEPPER:randomBytes(32).toString('base64url'), IDENTITY_KEY:randomBytes(32).toString('base64url') };
+ return { ADMIN_PATH:'/private/hub', PUBLIC_ORIGIN:'https://worker.example', ADMIN_USER:'tester', ADMIN_EPOCH:'1', ADMIN_VERIFIER:`pbkdf2-sha256$${iterations}$${salt.toString('base64url')}$${digest.toString('base64url')}`, TOKEN_PEPPER:randomBytes(32).toString('base64url'), IDENTITY_KEY:randomBytes(32).toString('base64url') };
 }
 const defaults = settings();
 export function fixtureEnv(State) {
@@ -22,6 +22,8 @@ export function client(fetch) {
  const origin = defaults.PUBLIC_ORIGIN;
  let cookie = '', csrf = '';
  async function call(path,method='GET',body,headers={}) {
+  if (path === '/admin') path = defaults.ADMIN_PATH;
+  else if (path.startsWith('/api/')) path = defaults.ADMIN_PATH + path;
   return fetch(new Request(origin+path,{ method, headers:{ Origin:origin, Cookie:cookie, 'X-CSRF-Token':csrf, 'X-Requested-With':'MihomoHub', 'Content-Type':'application/json', ...headers }, body: JSON.stringify(body) }));
  }
  async function login() {

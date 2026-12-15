@@ -149,7 +149,7 @@ const html = await response.text();
 	};
 	const client = vm.createContext({
 		URL, TextEncoder, document,
-		location: { href: 'https://worker.example/admin', hash: '' },
+		location: { href: env.PUBLIC_ORIGIN + env.ADMIN_PATH, pathname: env.ADMIN_PATH, hash: '' },
 		addEventListener() {}, setTimeout: () => 1, clearTimeout() {},
 		fetch: (url, options) => env.call(url,options.method,options.body && JSON.parse(options.body),options.headers)
 	});
@@ -491,7 +491,7 @@ test('file import, panel save, reload, preview, and subscription download agree'
 	const preview = await post(env, { ...plain(reloaded.panel.workspaceRequestBody()), type: 'preview' });
 	assert.equal(downloaded.status, 200);
 	assert.equal(await downloaded.text(), (await preview.json()).config);
-	assert.equal((await post(env, plain(reloaded.panel.workspaceRequestBody()), 'guest')).status, 404);
+	assert.match(await (await post(env, plain(reloaded.panel.workspaceRequestBody()), 'guest')).text(), /Welcome to nginx!/);
 });
 
 test('pasting a complete configuration uses full import instead of dropping its providers and groups', async () => {

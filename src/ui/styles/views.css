@@ -1758,7 +1758,7 @@
     bottom: 0;
     z-index: 40;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     padding: 6px max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
     border-top: 1px solid var(--border-hairline);
   }
@@ -1950,7 +1950,11 @@
 .token-row {display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
 .token-row input,.token-row select {min-width:0;max-width:100%;flex:1 1 180px;background:transparent;color:inherit;border:1px solid #8886;border-radius:10px;padding:8px;font:inherit}
 #tokenList {overflow-wrap:anywhere}
-#tokenList details {padding:14px 0;border-top:1px solid #8884}
+#tokenList details {padding:16px;margin:12px 0;background:var(--bg-surface);border:1px solid var(--border-hairline);border-radius:var(--radius-lg)}
+#tokenList h4 {margin:16px 0 8px;font-size:14px}
+[data-page="tokens"] p,#tokenList output {font-size:13px;line-height:1.6;color:var(--text-secondary)}
+.token-choices label {padding:8px;background:var(--bg-hover);border-radius:8px;cursor:pointer}
+.token-choices input {accent-color:var(--accent)}
 #tokenList summary {cursor:pointer;font-weight:600}
 .token-choices {display:grid;gap:8px;max-height:220px;overflow:auto}
 .token-choices input {margin-right:8px}

@@ -74,9 +74,9 @@ try {
         const liveState = version.resources?.bindings?.find(b => b.name === 'STATE');
         if (!liveState?.namespace_id || (state?.namespace_id && liveState.namespace_id !== state.namespace_id)) throw new Error();
         stage = 'check production endpoints';
-        const [login, session] = await Promise.all(['/login', '/api/session'].map(path =>
+        const [home, subscription] = await Promise.all(['/', '/sub?token=invalid'].map(path =>
           fetch(origin + path, { redirect: 'manual', signal: AbortSignal.timeout(10000) })));
-        if (login.status === 200 && session.status === 401) {
+        if (home.status === 200 && (await home.text()).includes('Welcome to nginx!') && subscription.status === 404) {
           console.log('Production deployment verified.');
           process.exit(0);
         }

@@ -1,12 +1,5 @@
 <!-- PAGE 1: 仪表盘 OVERVIEW -->
 <section class="view-page" data-page="overview">
-  <div class="settings-section hero-sub-card">
-    <div class="settings-section-label"><span>订阅 Token</span><button class="btn btn-secondary btn-sm" onclick="downloadYAML()">下载预览 YAML</button></div>
-    <p>仅分发已授权的手动节点，使用独立基础配置。远程源尚未开放。新密钥仅显示一次。</p>
-    <form id="tokenCreate" class="token-row"><input required maxlength="80" placeholder="名称，例如手机" aria-label="Token 名称"><button class="btn btn-primary btn-sm">创建 Token</button><button type="button" id="tokenReload" class="btn btn-secondary btn-sm">刷新列表</button></form>
-    <div id="tokenList" aria-live="polite"></div>
-  </div>
-
   <!-- Metrics Grid -->
   <div class="metrics-grid">
     <button type="button" class="metric-card" onclick="go('sources')">
@@ -514,4 +507,14 @@
       <textarea id="previewEditor" hidden aria-hidden="true"></textarea>
     </div>
   </div>
+</section>
+
+<section class="view-page" data-page="tokens">
+  <div class="settings-section hero-sub-card">
+    <div class="settings-section-label"><span>订阅 Token</span></div>
+    <p>创建后请保存一次性显示的链接。展开 Token，选择来源并保存，再启用订阅。</p>
+    <form id="tokenCreate" class="token-row"><input required maxlength="80" placeholder="名称，例如手机" aria-label="Token 名称"><button class="btn btn-primary btn-sm">创建 Token</button><button type="button" id="tokenReload" class="btn btn-secondary btn-sm">刷新列表</button></form>
+    <div id="tokenList" aria-live="polite"></div>
+  </div>
+
 </section>

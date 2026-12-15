@@ -8,7 +8,7 @@ export class WorkspaceState {
 	async fetch(request) {
 		const { db, env, epoch } = this;
 		const url = new URL(request.url);
-		const path = url.pathname;
+		const path = routePath(url.pathname, env);
 		const credentials = await sha(JSON.stringify([env.ADMIN_USER, env.ADMIN_VERIFIER]));
 		const ready = await db.transaction(async tx => {
 			const floor = await tx.get('epoch') || 0;
@@ -25,7 +25,7 @@ export class WorkspaceState {
 		const authenticated = fn => db.transaction(async tx => {
 			const session = await tx.get(sid);
 			const failure = validateSession(session, epoch, request);
-			if (failure) return path === '/admin' ? new Response(null, { status: 303, headers: { Location: '/login' } }) : failure;
+			if (failure) return path === '/admin' ? loginPage() : failure;
 			await tx.put(sid, { ...session, last: Date.now() });
 			return fn(tx, session);
 		});
@@ -86,9 +86,9 @@ async function publish(env, data, pointer, authenticated) {
 	const old = await snapshot(env, pointer);
 	const workspace = { sources: data.content, activeTemplate, settings: { ...old.settings, ...prefs } };
 	let prior = [];
-	try { prior = await manualNodes(env, old); } catch { /* A broken legacy source can still be repaired. */ }
+	try { prior = await sourceEntries(env, old); } catch { /* A broken legacy source can still be repaired. */ }
 	const ids = new Map(prior.map(n => [n.fingerprint, n.id]));
-	const nextNodes = await manualNodes(env, workspace, ids);
+	const nextNodes = await sourceEntries(env, workspace, ids);
 	workspace.identities = Object.fromEntries(nextNodes.map(n => [n.fingerprint, n.id]));
 	const raw = JSON.stringify(workspace);
 	const next = { key: 'ws:v2:' + crypto.randomUUID(), rev: (pointer?.rev || 0) + 1, digest: await sha(raw) };

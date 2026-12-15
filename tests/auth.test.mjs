@@ -14,9 +14,13 @@ test('fixed routes, same-origin login, rate limits and no anonymous workspace re
  const { env, call } = setup();
  let reads = 0;
  env.KV.get = () => { reads++; };
- for (const path of ['/auto','/auto?manage','/admin?manage=0','/admin?token=abc','/sub?token=guest','/prefix/auto']) assert.equal((await call(path)).status,404);
- assert.equal((await call('/admin')).status,303);
- assert.equal((await call('/login')).status,200);
+ for (const path of ['/','/admin','/login','/api/session','/sub','/auto?manage',env.ADMIN_PATH+'/other']) {
+  const res = await worker.fetch(new Request(env.PUBLIC_ORIGIN+path),env);
+  assert.equal(res.status,200);
+  assert.match(await res.text(),/Welcome to nginx!/);
+ }
+ assert.equal((await call('/sub?token=guest')).status,404);
+ assert.match(await (await call('/admin')).text(),/管理员登录/);
  assert.equal((await call('/sub?token=x&token=y')).status,400);
  for (const path of ['workspace','session','tokens','catalog']) assert.equal((await call('/api/'+path)).status,401);
  for (const path of ['preview','import-config','logout','tokens','tokens/preview','catalog/refresh']) assert.equal((await call('/api/'+path,'POST',{})).status,401);
@@ -126,4 +130,30 @@ test('removed manual identities cannot restore old grants; missing exclusions fa
  await save(other+'\n'+link,3);
  assert.notEqual((await catalog())[1].id,id);
  for (const get of requests) assert.equal((await get()).status,403);
+});
+
+test('remote sources require explicit grants even in except mode, and respect workspace switches', async () => {
+ const {env,login,call} = setup();
+ await login();
+ const content = 'https://one.example/feed?key=1#A\nhttps://two.example/feed#B';
+ const save = (rev,useSubscriptions) => call('/api/workspace','PUT',{content,template:'',preferences:{useSubscriptions,useNodes:!useSubscriptions}},version(rev));
+ assert.equal((await save(0,true)).status,200);
+ const {providers} = await (await call('/api/catalog')).json();
+ const t = await (await call('/api/tokens','POST',{name:'phone'},createHeaders())).json();
+ const sub = () => call('/sub?token='+t.secret+'&client=mihomo');
+ const patch = (rev,acl) => call('/api/tokens/'+t.id,'PATCH',{enabled:true,acl},{...versions,...version(rev)});
+ assert.equal((await patch(1,{mode:'except',ids:[]})).status,200);
+ assert.equal((await sub()).status,403);
+ assert.equal((await patch(2,{mode:'only',ids:[],providers:['missing']})).status,400);
+ assert.equal((await patch(2,{mode:'only',ids:[],providers:[providers[0].id]})).status,200);
+ delete env.ADMIN_PATH;
+ assert.match(await (await call('/admin')).text(),/Welcome to nginx!/);
+ const res = await sub();
+ assert.equal(res.status,200);
+ const yaml = await res.text();
+ assert.match(yaml,/one.example\/feed\?key=1/);
+ assert.doesNotMatch(yaml,/two.example/);
+ env.ADMIN_PATH = '/private/hub';
+ assert.equal((await save(1,false)).status,200);
+ assert.equal((await sub()).status,403);
 });

@@ -3,6 +3,7 @@ main = "_worker.js"
 compatibility_date = "2026-01-01"
 
 [vars]
+# Set ADMIN_PATH as a runtime variable or secret, e.g. /private/hub
 PUBLIC_ORIGIN = "https://worker.example"
 ADMIN_EPOCH = "1"
 
