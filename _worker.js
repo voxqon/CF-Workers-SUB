@@ -2568,6 +2568,39 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
   .group-settings-row { flex-direction: column; }
   .group-setting-url { min-width: unset; width: 100%; }
 }
+select, input[data-choices] {
+  min-width:0;
+  padding-right:30px !important;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M3 5l4 4 4-4' stroke='%2394a3b8' stroke-width='1.7' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+  background-position:right 9px center !important;
+  background-repeat:no-repeat !important;
+  text-overflow:ellipsis;
+  transition:border-color .15s,box-shadow .15s;
+}
+select { appearance:none; cursor:pointer }
+select:disabled { cursor:not-allowed; opacity:.55 }
+:is(select,input[data-choices]):enabled:hover { border-color:var(--border-focus) !important }
+:is(select,input[data-choices]):focus { border-color:var(--cyan) !important; box-shadow:0 0 0 3px rgba(6,182,212,.14) }
+select option,select optgroup { color:var(--text); background:var(--bg-input) }
+.choice-menu {
+  position:fixed; z-index:10000; overflow:auto; overscroll-behavior:contain;
+  padding:4px; border:1px solid var(--border-hover); border-radius:10px;
+  background:var(--bg-input); box-shadow:var(--shadow-lg); font-size:13px;
+}
+.choice-menu > div { padding:7px 10px; border-radius:6px; overflow-wrap:anywhere; color:var(--text-muted) }
+.choice-menu [role=option] { color:var(--text); cursor:pointer }
+.choice-menu [aria-selected=true],.choice-menu [role=option]:hover { color:#67e8f9; background:rgba(6,182,212,.15) }
+@supports (appearance:base-select) {
+  select,select::picker(select) { appearance:base-select }
+  select::picker-icon { display:none }
+  select::picker(select) {
+    max-height:min(45vh,360px); max-width:calc(100vw - 16px); padding:4px;
+    background:var(--bg-input); color:var(--text); border:1px solid var(--border-hover);
+    border-radius:10px; box-shadow:var(--shadow-lg); overscroll-behavior:contain;
+  }
+  select option { padding:7px 10px; border-radius:6px; white-space:normal; overflow-wrap:anywhere }
+  select option:is(:hover,:focus,:checked) { color:#67e8f9; background:#103044 }
+}
 </style>
 </head>
 <body>
@@ -3079,7 +3112,7 @@ code, pre, .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "L
         <div id="policyRoute" class="batch-group">
           <button type="button" onclick="batchEnable(true)">批量启用</button>
           <button type="button" onclick="batchEnable(false)">批量禁用</button>
-          <input id="batchTarget" list="rulePolicyOptions" placeholder="目标策略" aria-label="批量目标策略" style="width:130px;">
+          <input id="batchTarget" data-choices="rulePolicyOptions" autocomplete="off" placeholder="目标策略" aria-label="批量目标策略" style="width:130px;">
           <button type="button" onclick="batchTarget()">改策略</button>
           <select id="batchClientScope" aria-label="批量修改适用客户端">
             <option value="all">Mihomo + Clash</option>
@@ -3303,16 +3336,15 @@ proxies:
       <h3 id="ruleDrawerTitle">新建分流规则</h3>
       <button type="button" class="btn btn-icon" aria-label="关闭" onclick="attemptCloseRuleDrawer()">×</button>
     </div>
-    <div class="modal-body" style="overflow-y:auto;">
-      <div id="ruleDrawerDirtyGuard" class="rule-notice-bar warn" style="margin-bottom:14px;" hidden>
-        <span>当前规则有未保存修改，确定放弃修改吗？</span>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn btn-sm" onclick="el('ruleDrawerDirtyGuard').hidden=true">继续编辑</button>
-          <button type="button" class="btn btn-danger btn-sm" onclick="forceCloseRuleDrawer()">放弃修改</button>
-          <button type="button" class="btn btn-primary btn-sm" onclick="saveRuleDrawer(false)">保存并关闭</button>
-        </div>
+    <div id="ruleDrawerDirtyGuard" class="rule-notice-bar warn" role="alert" style="margin:12px 16px 0;" hidden>
+      <span>当前规则有未保存修改，确定放弃修改吗？</span>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        <button type="button" class="btn btn-sm" onclick="el('ruleDrawerDirtyGuard').hidden=true">继续编辑</button>
+        <button type="button" class="btn btn-danger btn-sm" onclick="forceCloseRuleDrawer()">放弃修改</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="saveRuleDrawer(false)">保存并关闭</button>
       </div>
-
+    </div>
+    <div class="modal-body" style="overflow-y:auto;">
       <div id="rulePresetStrip" class="preset-strip">
         <span style="font-size:12px;color:var(--text-dim);align-self:center;">常用模板：</span>
         <button type="button" class="preset-btn" onclick="applyRulePreset('DOMAIN-SUFFIX','example.com','Proxy')">域名后缀走代理</button>
@@ -3331,14 +3363,14 @@ proxies:
 
         <div class="form-field">
           <label for="rdTarget">目标动作 / 策略 *</label>
-          <input type="text" id="rdTarget" list="rulePolicyOptions" placeholder="选择代理组或内置动作 (如 DIRECT)" oninput="onRuleDrawerFieldChange()">
+          <input type="text" id="rdTarget" data-choices="rulePolicyOptions" autocomplete="off" placeholder="选择代理组或内置动作 (如 DIRECT)" oninput="onRuleDrawerFieldChange()">
           <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:2px;" id="rdQuickTargets"></div>
         </div>
       </div>
 
       <div class="form-field" id="rdValueWrap" style="margin-top:12px;">
         <label for="rdValue" id="rdValueLabel">匹配内容 *</label>
-        <input type="text" id="rdValue" placeholder="example.com" oninput="onRuleDrawerFieldChange()">
+        <input type="text" id="rdValue" autocomplete="off" placeholder="example.com" oninput="onRuleDrawerFieldChange()">
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;" id="rdValueHints"></div>
       </div>
 
@@ -3460,6 +3492,7 @@ proxies:
 
 <div class="toast-notice" id="toast"></div>
 
+<div id="choiceMenu" class="choice-menu" role="listbox" hidden></div>
 <script>
 const CLIENT_PROFILES = ${scriptJSON(CLIENT_PROFILES)};
 const RULE_TYPE_SPECS = ${scriptJSON(RULE_TYPE_SPECS)};
@@ -3564,6 +3597,94 @@ function removeCircularGroupReferencesClient(groups) {
 }
 
 const el = id => document.getElementById(id);
+// Share one popup across the drawer, batch controls and dynamically rendered rows.
+const choiceMenu = el('choiceMenu');
+let choiceInput = null;
+function closeChoices() {
+  if (!choiceInput) return;
+  choiceInput.setAttribute('aria-expanded','false');
+  choiceInput.removeAttribute('aria-activedescendant');
+  choiceMenu.hidden = true;
+  choiceInput = null;
+}
+function highlightChoice(option) {
+  choiceMenu.querySelector('[aria-selected=true]')?.setAttribute('aria-selected','false');
+  if (!option) return;
+  option.setAttribute('aria-selected','true');
+  choiceInput.setAttribute('aria-activedescendant',option.id);
+  option.scrollIntoView({block:'nearest'});
+}
+function showChoices(input, filter = '') {
+  closeChoices();
+  choiceInput = input;
+  input.setAttribute('role','combobox');
+  input.setAttribute('aria-controls','choiceMenu');
+  input.setAttribute('aria-autocomplete','list');
+  input.setAttribute('aria-expanded','true');
+  const source = el(input.dataset.choices).options;
+  const keyword = filter.trim().toLowerCase();
+  const values = Array.from(source, o => o.value).filter(v => v && v.toLowerCase().includes(keyword));
+  choiceMenu.innerHTML = values.map((v,i) => '<div role="option" id="choice-'+i+'">'+escapeText(v)+'</div>').join('') ||
+    '<div>' + (source.length ? '没有匹配项' : '暂无可选项') + '</div>';
+  const rect = input.getBoundingClientRect();
+  const width = Math.min(innerWidth-16, Math.max(rect.width,220));
+  const below = innerHeight-rect.bottom;
+  const up = below < 240 && rect.top > below;
+  Object.assign(choiceMenu.style,{
+    width:width+'px', left:Math.min(rect.left,innerWidth-width-8)+'px',
+    top:up ? 'auto' : rect.bottom+4+'px', bottom:up ? innerHeight-rect.top+4+'px' : 'auto',
+    maxHeight:Math.min(300,(up ? rect.top : below)-12)+'px'
+  });
+  choiceMenu.hidden = false;
+  choiceMenu.scrollTop = 0;
+  const index = values.indexOf(input.value);
+  if (index >= 0 || (keyword && values.length)) highlightChoice(choiceMenu.children[Math.max(0,index)]);
+}
+function chooseOption(option) {
+  const input = choiceInput;
+  closeChoices();
+  input.value = option.textContent;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+choiceMenu.addEventListener('mousedown',e => e.preventDefault());
+choiceMenu.addEventListener('click',e => {
+  if (choiceInput && e.target.matches('[role=option]')) chooseOption(e.target);
+});
+document.addEventListener('click',e => {
+  if (e.target.matches('input[data-choices]')) {
+    if (choiceInput === e.target) closeChoices();
+    else showChoices(e.target);
+  }
+});
+document.addEventListener('input',e => {
+  if (e.isTrusted && e.target.matches('input[data-choices]')) showChoices(e.target,e.target.value);
+});
+document.addEventListener('focusout',e => {
+  if (e.target === choiceInput) closeChoices();
+  if (e.target.matches('input[data-choices]')) {
+    for (const attr of ['role','aria-expanded','aria-controls','aria-autocomplete']) e.target.removeAttribute(attr);
+  }
+});
+document.addEventListener('scroll',e => {
+  if (e.target !== choiceMenu) closeChoices();
+},true);
+addEventListener('resize',closeChoices);
+document.addEventListener('keydown',e => {
+  if (e.isComposing || e.ctrlKey || e.metaKey || !e.target.matches?.('input[data-choices]')) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!choiceInput) showChoices(e.target);
+    const current = choiceMenu.querySelector('[aria-selected=true]');
+    const next = e.key === 'ArrowDown' ? current?.nextElementSibling || choiceMenu.firstElementChild
+      : current?.previousElementSibling || choiceMenu.lastElementChild;
+    if (next?.matches('[role=option]')) highlightChoice(next);
+  } else if (choiceInput && e.key === 'Escape') closeChoices();
+  else if (choiceInput && e.key === 'Enter') {
+    const current = choiceMenu.querySelector('[aria-selected=true]');
+    if (current) chooseOption(current);
+  } else return;
+  e.preventDefault();
+  e.stopPropagation();
+},true);
 const RULE_TYPES = RULE_TYPE_SPECS.map(s => s.type);
 const builtins = ['DIRECT','REJECT','REJECT-DROP','PASS','COMPATIBLE','GLOBAL'];
 const tabs = ['group','provider','rule'];
@@ -4194,7 +4315,10 @@ function policyRow(row,i,position,warning,catalog,meta = {}) {
   } else {
     const isEnabled = row.enabled !== false;
     statusCell = \`<td><label class="rule-toggle" title="\${isEnabled ? '点击禁用此规则' : '点击启用此规则'}"><input type="checkbox" aria-label="启用第 \${i+1} 行" \${isEnabled ? 'checked' : ''} onchange="toggleRuleEnabled(\${i}, this.checked)"><span class="rule-toggle-track"></span></label></td>\`;
-    fields = select('type','规则类型',RULE_TYPES) + input('value','匹配内容',row.type === 'RULE-SET' ? 'list="ruleProviderOptions"' : row.type === 'MATCH' ? 'disabled' : '') + input('target','策略','list="rulePolicyOptions"');
+    fields = select('type','规则类型',RULE_TYPES) + (row.type === 'RULE-SET'
+      ? input('value','规则集名称','data-choices="ruleProviderOptions" autocomplete="off"')
+      : input('value','匹配内容',row.type === 'MATCH' ? 'disabled' : '')) +
+      input('target','策略','data-choices="rulePolicyOptions" autocomplete="off"');
     const clients = Array.isArray(row.clients) && row.clients.length ? row.clients : ['mihomo', 'clash'];
     const clientBadge = clients.includes('mihomo') && clients.includes('clash')
       ? '<span class="rule-chip chip-slate">Mihomo + Clash</span>'
@@ -4553,17 +4677,20 @@ function onRuleDrawerTypeChange(markModified = true) {
   if (el('rdValueWrap')) el('rdValueWrap').hidden = !spec.needsValue;
   if (el('rdValueLabel')) el('rdValueLabel').textContent = (spec.valueLabel || '匹配内容') + (spec.needsValue ? ' *' : '');
   if (el('rdValue')) el('rdValue').placeholder = spec.placeholder || '';
+  if (type === 'RULE-SET') el('rdValue').dataset.choices = 'ruleProviderOptions';
+  else delete el('rdValue').dataset.choices;
   if (!spec.needsValue) el('rdValue').value = '';
   if (el('rdNoResolveWrap')) el('rdNoResolveWrap').hidden = !spec.supportsNoResolve;
   if (!spec.supportsNoResolve) el('rdNoResolve').checked = false;
   const hintsWrap = el('rdValueHints');
   if (hintsWrap) {
     let hints = [];
-    if (type === 'RULE-SET') hints = ruleProviderPolicies.map(p => p.name);
-    else if (type === 'GEOIP') hints = ['CN', 'LAN', 'PRIVATE'];
+    if (type === 'RULE-SET') {
+      hintsWrap.textContent = ruleProviderPolicies.length ? '点击展开全部规则集，输入关键词筛选' : '暂无规则集，请先在 Rule Provider 中添加';
+    } else if (type === 'GEOIP') hints = ['CN', 'LAN', 'PRIVATE'];
     else if (type === 'GEOSITE') hints = ['cn', 'geolocation-!cn', 'category-ads-all'];
     else if (type === 'NETWORK') hints = ['tcp', 'udp'];
-    hintsWrap.innerHTML = hints.slice(0, 10).map(h => '<button type="button" class="preset-btn" onclick="el(\\'rdValue\\').value=this.textContent;onRuleDrawerFieldChange()">' + escapeText(h) + '</button>').join('');
+    if (type !== 'RULE-SET') hintsWrap.innerHTML = hints.map(h => '<button type="button" class="preset-btn" onclick="el(\\'rdValue\\').value=this.textContent;onRuleDrawerFieldChange()">' + escapeText(h) + '</button>').join('');
   }
   onRuleDrawerFieldChange(markModified);
 }
@@ -4655,6 +4782,7 @@ function saveRuleDrawer(addAnother = false) {
   commitPolicy();
   ruleDrawerDirty = false;
   if (addAnother) {
+    el('ruleDrawerDirtyGuard').hidden = true;
     el('rdValue').value = '';
     el('rdNote').value = '';
     onRuleDrawerFieldChange(false);
