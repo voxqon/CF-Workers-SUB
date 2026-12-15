@@ -1568,8 +1568,11 @@ function nodeLike(value) {
 }
 
 function proxyNodesFromObjectClient(value) {
-  const list = Array.isArray(value) ? value : value && Array.isArray(value.proxies) ? value.proxies : value && value.type && value.server ? [value] : [];
-  return list.filter(function (node) { return node && typeof node === 'object' && !Array.isArray(node) && node.type && (node.server || node.type === 'direct'); });
+  const list = Array.isArray(value) ? value : Array.isArray(value?.proxies) ? value.proxies : [value];
+  return list.filter(function (node) {
+    return node && typeof node === 'object' && !Array.isArray(node) && node.type &&
+      (node.server || node.type === 'direct' || node.type === 'tailscale');
+  });
 }
 
 function parseProxyYAMLClient(value) {

@@ -273,6 +273,27 @@ test('smart import reads commented proxies headers and unindented YAML lists', a
 	}
 });
 
+test('smart import preserves Tailscale nodes without a server through YAML export', async () => {
+	const { panel } = await loadPanel(createEnv());
+	const analysis = panel.analyzeSmartImport(`proxies:
+  - name: TAILSCALE
+    type: tailscale
+    hostname: clash-device
+    auth-key: "test-only"
+    state-dir: ./tailscale
+    udp: true
+    accept-routes: true`);
+	assert.equal(analysis.error, '');
+	assert.equal(analysis.yamlNodes, 1);
+	const [item] = analysis.items;
+	assert.equal(panel.analyzeSmartImport(item).nodes, 1);
+	assert.deepEqual(plain(api.parsedYAMLSection(api.buildClashConfig(item), 'proxies')), [{
+		name: 'TAILSCALE', type: 'tailscale', hostname: 'clash-device', 'auth-key': 'test-only',
+		'state-dir': './tailscale', udp: true, 'accept-routes': true
+	}]);
+	assert.equal(panel.analyzeSmartImport('proxies:\n  - {name: bad, type: trojan}').nodes, 0);
+});
+
 test('malformed sources fail before replacing a working configuration', async () => {
 	const env = createEnv();
 	const workspace = plain(api.workspaceFromConfig(fixture));
