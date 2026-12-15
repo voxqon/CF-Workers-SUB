@@ -54,7 +54,9 @@ try {
   };
   if (!state) {
     // Cloudflare applies Durable Object migrations during a full deployment.
-    bindings.push({ name: 'STATE', type: 'durable_object_namespace', class_name: 'WorkspaceState' });
+    metadata.bindings = settings.bindings.filter(b => !legacy.has(b.name) && b.type !== 'secret_text' && b.type !== 'secret_key');
+    metadata.bindings.push({ name: 'STATE', type: 'durable_object_namespace', class_name: 'WorkspaceState' });
+    metadata.keep_bindings = ['secret_text', 'secret_key'];
     metadata.migrations = { new_tag: 'workspace-v1', new_sqlite_classes: ['WorkspaceState'] };
     if (settings.observability) metadata.observability = settings.observability;
   }
