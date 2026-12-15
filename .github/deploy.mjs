@@ -8,7 +8,7 @@ const endpoint = `https://api.cloudflare.com/client/v4/accounts/${account}/worke
 async function request(path, method = 'GET', body) {
   const response = await fetch(endpoint + path, {
     method,
-    headers: { Authorization: `Bearer ${token}`, ...(typeof body === 'string' && { 'Content-Type': 'application/json' }) },
+    headers: { Authorization: `Bearer ${token}` },
     body,
     redirect: 'error',
   });
@@ -40,50 +40,39 @@ try {
   if (typeof origin !== 'string' || !origin.startsWith('https://') || new URL(origin).origin !== origin) throw new Error();
   const { deployments: [active] } = await request('/deployments');
   if (active?.versions.length !== 1 || active.versions[0].percentage !== 100) throw new Error();
-  const version_id = active.versions[0].version_id;
+  const previousVersionId = active.versions[0].version_id;
   const legacy = new Set(['TOKEN', 'GUESTTOKEN', 'GUEST']);
-  const bindings = settings.bindings.filter(b => !legacy.has(b.name))
-    .map(({ name }) => ({ name, type: 'inherit', version_id }));
+  const bindings = settings.bindings.filter(b => b.name !== 'STATE' && !legacy.has(b.name) &&
+    b.type !== 'secret_text' && b.type !== 'secret_key');
+  bindings.push({ name: 'STATE', type: 'durable_object_namespace', class_name: 'WorkspaceState' });
   const message = `Git ${sha}`;
   const metadata = {
     main_module: '_worker.js',
     compatibility_date: settings.compatibility_date,
     compatibility_flags: settings.compatibility_flags ?? [],
     bindings,
+    keep_bindings: ['secret_text', 'secret_key'],
     annotations: { 'workers/message': message },
   };
+  if (settings.observability) metadata.observability = settings.observability;
   if (!state) {
     // Cloudflare applies Durable Object migrations during a full deployment.
-    metadata.bindings = settings.bindings.filter(b => !legacy.has(b.name) && b.type !== 'secret_text' && b.type !== 'secret_key');
-    metadata.bindings.push({ name: 'STATE', type: 'durable_object_namespace', class_name: 'WorkspaceState' });
-    metadata.keep_bindings = ['secret_text', 'secret_key'];
     metadata.migrations = { new_tag: 'workspace-v1', new_sqlite_classes: ['WorkspaceState'] };
-    if (settings.observability) metadata.observability = settings.observability;
   }
   const form = new FormData();
   form.set('metadata', JSON.stringify(metadata));
   form.set('_worker.js', new Blob([await readFile('_worker.js')], { type: 'application/javascript+module' }), '_worker.js');
-  let uploadedId;
-  if (state) {
-    stage = 'upload version';
-    ({ id: uploadedId } = await request('/versions', 'POST', form));
-    if (!uploadedId) throw new Error();
-    stage = 'deploy version';
-    await request('/deployments', 'POST', JSON.stringify({
-      strategy: 'percentage',
-      versions: [{ version_id: uploadedId, percentage: 100 }],
-    }));
-  } else {
-    stage = 'deploy initial SQLite migration';
-    await request('', 'PUT', form);
-  }
+  stage = state ? 'deploy Worker' : 'deploy initial SQLite migration';
+  await request('', 'PUT', form);
   stage = 'verify deployment';
   for (let attempt = 0; attempt < 10; attempt++) {
     const { deployments } = await request('/deployments');
     const [live] = deployments[0]?.versions ?? [];
-    if (live?.percentage === 100 && live.version_id !== version_id && (!uploadedId || live.version_id === uploadedId)) {
+    if (live?.percentage === 100 && live.version_id !== previousVersionId) {
       const version = await request(`/versions/${live.version_id}`);
       if (version.annotations?.['workers/message'] === message) {
+        const liveState = version.resources?.bindings?.find(b => b.name === 'STATE');
+        if (!liveState?.namespace_id || (state?.namespace_id && liveState.namespace_id !== state.namespace_id)) throw new Error();
         stage = 'check production endpoints';
         const [login, session] = await Promise.all(['/login', '/api/session'].map(path =>
           fetch(origin + path, { redirect: 'manual', signal: AbortSignal.timeout(10000) })));
