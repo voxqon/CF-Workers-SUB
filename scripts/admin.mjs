@@ -12,8 +12,9 @@ try {
  const confirmation = await rl.question('');
  if (!password || password !== confirmation) throw new Error('密码为空或两次输入不一致');
  const salt = randomBytes(16);
- const key = pbkdf2Sync(password, salt, 600000, 32, 'sha256');
- console.log(`\nADMIN_VERIFIER=pbkdf2-sha256$600000$${salt.toString('base64url')}$${key.toString('base64url')}`);
+ const iterations = 100000;
+ const key = pbkdf2Sync(password, salt, iterations, 32, 'sha256');
+ console.log(`\nADMIN_VERIFIER=pbkdf2-sha256$${iterations}$${salt.toString('base64url')}$${key.toString('base64url')}`);
  if (process.argv.includes('--init')) {
   for (const name of ['TOKEN_PEPPER','IDENTITY_KEY']) console.log(`${name}=${randomBytes(32).toString('base64url')}`);
  }

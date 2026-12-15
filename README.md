@@ -5,7 +5,7 @@
 ## 首次配置
 
 1. 备份原 KV，暂停旧入口及旧部署的流量。首次切换先用隔离 Worker 验证配置。不要在仍运行旧代码时删除旧变量，以免启用旧默认值。
-2. 使用 Node.js 24 或更高版本，在私有交互终端运行 `node scripts/admin.mjs --init`。按提示两次输入密码。将输出的三项分别保存为 Worker Secrets，再添加 `ADMIN_USER`。不要提交输出。密码校验采用 PBKDF2-HMAC-SHA256、16 字节随机盐、600000 次迭代和 32 字节结果。上线前在目标运行预算下验证登录耗时。
+2. 使用 Node.js 24 或更高版本，在私有交互终端运行 `node scripts/admin.mjs --init`。按提示两次输入高强度随机密码。将输出的三项分别保存为 Worker Secrets，再添加 `ADMIN_USER`。不要提交输出。密码校验采用 PBKDF2-HMAC-SHA256、16 字节随机盐、100000 次迭代和 32 字节结果。
 3. 绑定 `KV` 和 SQLite Durable Object `STATE`。把 [wrangler.example.toml](wrangler.example.toml) 复制到本地的 `wrangler.toml`，填写 Worker 名、KV ID 和 `PUBLIC_ORIGIN`，域名末尾不带斜杠。首次部署使用 Wrangler 的 SQLite 迁移，已有迁移的项目需接续原标签。`ADMIN_EPOCH` 从字符串 `1` 开始。可选 `SUBNAME` 设置面板名称。缺少必需配置时服务返回 503。
 4. 检查所有自定义域名、workers.dev 和旧版本入口，确认旧服务已关闭，移除 `TOKEN`、`GUESTTOKEN`、`GUEST`。关闭包含查询参数、请求正文和 Cookie 的边缘日志采集。登录后核对旧数据并保存一次，再创建新链接。旧 KV 键仅供首次读取。后续使用 `ws:v2:` 快照和 DO 当前指针。读取未同步或校验失败的快照会返回 503，不会回退。
 
