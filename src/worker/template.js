@@ -50,7 +50,7 @@ function applyHTMLTokens(template, tokens) {
 }
 
 export function panelHTMLV2(data) {
-	const { name, hasKV, sources, template, config, configError, preferences, subscriptionURL, guestURL, canWrite } = data;
+	const { name, hasKV, sources, template, config, configError, preferences, rev, nonce } = data;
 	const sharedFunctions = [
 		scalar, objectToYAML, normalizeYAMLText, stripYAMLComment, splitYAMLFlow, splitYAMLPair,
 		parseYAMLScalar, yamlEntries, parseYAMLBlock, parseYAMLMapping, parseYAMLSequence,
@@ -67,16 +67,14 @@ export function panelHTMLV2(data) {
 		`// Share the Worker YAML parser with the inline editor.`,
 		sharedFunctions,
 		`const NL = String.fromCharCode(10);`,
-		`const endpoint = typeof location !== 'undefined' ? location.href.split('#')[0] : '';`,
-		`const primaryURL = ${scriptJSON(subscriptionURL)};`,
-		`const guestURL = ${scriptJSON(guestURL)};`,
+		`let serverRevision = ${rev};`,
 		`const initialSources = ${scriptJSON(sources || '')};`,
 		`const initialTemplate = ${scriptJSON(template || DEFAULT_CONFIG)};`,
 		`const initialConfig = ${scriptJSON(config ?? DEFAULT_CONFIG)};`,
 		`const initialConfigError = ${scriptJSON(configError || '')};`,
 		`const defaultTemplate = ${scriptJSON(staticTemplateConfig(''))};`,
 		`const initialPreferences = ${scriptJSON(preferences)};`,
-		`const canWrite = ${canWrite ? 'true' : 'false'};`,
+		`const canWrite = true;`,
 		`const subName = ${scriptJSON(name)};`
 	].join('\n');
 
@@ -85,15 +83,11 @@ export function panelHTMLV2(data) {
 		KV_BADGE_CLASS: hasKV ? 'pill-success' : 'pill-warning',
 		KV_STATUS_DOT: hasKV ? 'status-dot is-live' : 'status-dot is-warn',
 		KV_BADGE_TEXT: hasKV ? 'KV 正常' : '未绑定 KV',
-		ROLE_BADGE_CLASS: canWrite ? 'pill-accent' : 'pill-neutral',
-		ROLE_BADGE_TEXT: canWrite ? '管理员' : '访客只读',
+		ROLE_BADGE_CLASS: 'pill-accent',
+		ROLE_BADGE_TEXT: '管理员',
 		CONFIG_ERROR_HIDDEN: configError ? '' : 'hidden',
 		CONFIG_ERROR_TEXT: escapeHTML(configError ? '配置生成失败：' + configError : ''),
-		PRIMARY_URL: escapeHTML(subscriptionURL),
-		GUEST_URL: escapeHTML(guestURL),
-		SAVE_DISABLED: canWrite ? '' : 'disabled',
-		SAVE_LABEL: canWrite ? '保存工作区' : '只读访问',
-		CAN_WRITE_ATTR: canWrite ? 'true' : 'false'
+		SAVE_DISABLED: '', SAVE_LABEL: '保存工作区', CAN_WRITE_ATTR: 'true'
 	});
 
 	return `<!doctype html>
@@ -104,15 +98,24 @@ export function panelHTMLV2(data) {
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F5F5F7">
 <title>${escapeHTML(name)} · Mihomo Hub</title>
-<script data-theme-init>${UI_THEME_HEAD_JS}</script>
+<script data-theme-init nonce="${nonce}">${UI_THEME_HEAD_JS}</script>
 <style>${UI_STYLES}</style>
 </head>
-<body data-can-write="${canWrite ? 'true' : 'false'}">
+<body data-can-write="true">
 ${renderedBody}
-<script>
+<script nonce="${nonce}">
 ${runtimeDataScript}
 ${UI_CLIENT_JS}
 </script>
 </body>
 </html>`;
+}
+
+const LOGIN_HTML = /* __INLINE_LOGIN__ */ '';
+function pageHeaders(nonce) {
+ return { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` };
+}
+function loginPage() {
+ const nonce = randomSecret();
+ return new Response(LOGIN_HTML.replace('{{NONCE}}', nonce), { headers: pageHeaders(nonce) });
 }

@@ -1,3 +1,4 @@
+import { fixtureEnv, client as makeClient } from './helpers.mjs';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -6,25 +7,16 @@ import vm from 'node:vm';
 import { buildWorkerSource } from '../scripts/build.mjs';
 
 const workerSource = readFileSync(new URL('../_worker.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const workerCtx = vm.createContext({ URL, Request, Response, TextEncoder, TextDecoder, atob, crypto: webcrypto });
-vm.runInContext(workerSource.replace('export default {', 'const worker = {') + '\nglobalThis.worker = worker;', workerCtx);
-
-function createEnv() {
-	const data = new Map();
-	return {
-		TOKEN: 'admin-token',
-		GUESTTOKEN: 'guest-token',
-		SUBNAME: 'Apple Hub',
-		KV: {
-			get: async key => data.get(key) ?? null,
-			put: async (key, value) => { data.set(key, value); }
-		}
-	};
-}
+const workerCtx = vm.createContext({ URL, Request, Response, TextEncoder, TextDecoder, atob, btoa, crypto: webcrypto });
+vm.runInContext(workerSource.replace('export { WorkspaceState };','globalThis.State = WorkspaceState;').replace('export default {', 'const worker = {') + '\nglobalThis.worker = worker;', workerCtx);
 
 async function fetchPanelHTML() {
-	const res = await workerCtx.worker.fetch(new Request('https://worker.example/admin-token?manage'), createEnv());
-	assert.equal(res.status, 200);
+ const env = fixtureEnv(workerCtx.State);
+ env.SUBNAME = 'Apple Hub';
+ const client = makeClient(req => workerCtx.worker.fetch(req, env));
+ await client.login();
+ const res = await client.call('/admin');
+assert.equal(res.status, 200);
 	return res.text();
 }
 
@@ -114,13 +106,13 @@ test('rendered HTML avoids external QR leaks, native confirm, emoji icons, and i
 	assert.match(html, /@supports not \(\(backdrop-filter:/);
 	assert.match(html, /@media \(prefers-color-scheme: dark\)/);
 	assert.match(html, /:root\[data-theme="dark"\]/);
-	assert.match(html, /<script data-theme-init>[\s\S]+?<\/script>/);
-	assert.ok(html.match(/<script>([\s\S]*?)<\/script>/));
+	assert.match(html, /<script data-theme-init nonce="[^"]+">[\s\S]+?<\/script>/);
+	assert.ok(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/));
 });
 
 test('head FOUC script resolves theme before paint across stored preferences and storage failures', async () => {
 	const html = await fetchPanelHTML();
-	const headScript = html.match(/<script data-theme-init>([\s\S]*?)<\/script>/)[1];
+	const headScript = html.match(/<script data-theme-init nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
 
 	// Default -> system (light when systemDark=false, dark when systemDark=true)
 	const sysLight = makeBrowserMock({ savedTheme: null, systemDark: false });
@@ -153,8 +145,8 @@ test('head FOUC script resolves theme before paint across stored preferences and
 
 test('runtime theme manager tracks OS changes in system mode, persists overrides, and generates local QR SVG', async () => {
 	const html = await fetchPanelHTML();
-	const headScript = html.match(/<script data-theme-init>([\s\S]*?)<\/script>/)[1];
-	const appScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+	const headScript = html.match(/<script data-theme-init nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
+	const appScript = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
 
 	const env = makeBrowserMock({ systemDark: false });
 	vm.runInContext(headScript, env.ctx);

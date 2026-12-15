@@ -1,0 +1,46 @@
+import { createRequire } from 'node:module';
+import { fixtureEnv } from './helpers.mjs';
+import worker, { WorkspaceState } from '../_worker.js';
+import assert from 'node:assert/strict';
+const { chromium } = createRequire(import.meta.url)('playwright-core');
+const browser = await chromium.launch({ channel:'chrome', headless:true });
+try {
+ const env = fixtureEnv(WorkspaceState);
+ env.data.set('LINK.txt','trojan://sample@one.example:443#Sample');
+ const page = await browser.newPage();
+ page.setDefaultTimeout(4000);
+ const errors=[];
+ page.on('pageerror',err=>errors.push(err.message));
+ page.on('console',msg=>{if (msg.type()==='error') errors.push(msg.text().slice(0,90));});
+ await page.route('**/*',async route=>{
+  const req=route.request();
+  const response=await worker.fetch(new Request(req.url(),{method:req.method(),headers:await req.allHeaders(),body:req.postData() || undefined}),env);
+  await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+ });
+ await page.goto(env.PUBLIC_ORIGIN+'/login');
+ await page.fill('[name=username]',env.ADMIN_USER);
+ await page.fill('[name=password]','test-password');
+ await page.click('button');
+ await page.waitForURL('**/admin');
+ await page.fill('#tokenCreate input','device');
+ await page.click('#tokenCreate button:first-of-type');
+ await page.waitForSelector('#qrContainer svg');
+ const link = await page.textContent('#qrUrlPreview');
+ assert.ok(link.includes('s1.'));
+ await page.click('#qrModal .modal-head button');
+ assert.equal(await page.textContent('#qrUrlPreview'),'');
+ await page.click('#tokenList summary');
+ await page.check('#tokenList input[type=checkbox]');
+ await page.click('[data-action=save]');
+ await page.waitForSelector('summary:has-text("v2")');
+ await page.click('#tokenList summary');
+ await page.click('[data-action=toggle]');
+ await page.waitForSelector('summary:has-text("v3")');
+ assert.equal((await worker.fetch(new Request(link),env)).status,200);
+ await page.setViewportSize({width:375,height:820});
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await page.click('#logoutButton');
+ await page.waitForURL('**/login');
+ assert.deepEqual(errors,[]);
+ console.log('Browser flow passed');
+} finally { await browser.close(); }

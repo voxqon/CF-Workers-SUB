@@ -1368,7 +1368,7 @@ let workspaceRevision = 0;
 let savedWorkspaceRevision = 0;
 let activeFilter = 'all';
 let selectedIndices = new Set();
-let activeQRURL = primaryURL;
+let activeQRURL = '';
 let groupPolicies = normalizeGroups(initialPreferences.groups);
 let ruleProviderPolicies = [], rulePolicies = [];
 
@@ -2212,6 +2212,7 @@ function setGroupSourcesFilter(idx, filterType) {
 
 // Modal Controllers
 function closeModal() {
+  clearSecret();
   document.querySelectorAll('.modal-overlay').forEach(function (node) { node.classList.remove('open'); });
   editingIndex = -1;
   ruleDrawerDirty = false;
@@ -2258,9 +2259,8 @@ async function importFullConfig(content) {
   if (!canWrite) throw new Error('当前为只读访客，无权导入');
   const importId = ++importRequestId;
   const revisionAtStart = workspaceRevision;
-  const response = await fetch(endpoint, {
+  const response = await adminRequest('/api/import-config', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ type: 'import-config', content: content })
   });
   const data = await response.json();
@@ -2431,9 +2431,8 @@ async function refreshPreview(silent) {
   setPreviewLoading(true);
   if (status) status.textContent = '服务端实时生成中…';
   try {
-    const res = await fetch(endpoint, {
+    const res = await adminRequest('/api/preview', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...workspaceRequestBody(), type: 'preview', client })
     });
     const data = await res.json();
@@ -2487,15 +2486,15 @@ async function saveWorkspace(silent) {
   }
 
   try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
+    const res = await adminRequest('/api/workspace', {
+      method: 'PUT',
       body: JSON.stringify(workspaceRequestBody(prefs))
     });
     const data = await res.json();
     if (!res.ok || !data.success) throw new Error(data.message || '保存失败');
 
     const pill = el('saveState');
+    serverRevision = data.rev;
     savedWorkspaceRevision = revisionAtStart;
     if (pill) {
       pill.className = workspaceRevision === revisionAtStart ? 'save-pill' : 'save-pill dirty';
@@ -2532,9 +2531,8 @@ function flushWorkspaceSave() {
   const body = JSON.stringify(workspaceRequestBody());
   if (new TextEncoder().encode(body).length > 60 * 1024) return;
   try {
-    fetch(endpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
+    adminRequest('/api/workspace', {
+      method: 'PUT',
       body: body,
       keepalive: true
     }).catch(function () {});

@@ -166,11 +166,6 @@ export function normalizeYAMLText(value) {
 	return lines.join('\n');
 }
 
-export async function digestToken(value) {
-	const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-	return Array.from(new Uint8Array(bytes)).slice(0, 12).map(x => x.toString(16).padStart(2, '0')).join('');
-}
-
 export function escapeHTML(value) {
 	return String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }

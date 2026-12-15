@@ -1,3 +1,4 @@
+import { fixtureEnv, client as makeClient } from './helpers.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { webcrypto } from 'node:crypto';
@@ -6,9 +7,9 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const workerSource = readFileSync(new URL('../_worker.js', import.meta.url), 'utf8');
-const context = vm.createContext({ URL, Request, Response, TextEncoder, TextDecoder, atob, crypto: webcrypto });
-vm.runInContext(workerSource.replace('export default {', 'const worker = {') + `
-globalThis.api = { worker, workspaceFromConfig, buildClashConfig, normalizePreferences, parsedYAMLSection };
+const context = vm.createContext({ URL, Request, Response, TextEncoder, TextDecoder, atob, btoa, crypto: webcrypto });
+vm.runInContext(workerSource.replace('export { WorkspaceState };','globalThis.State = WorkspaceState;').replace('export default {', 'const worker = {') + `
+globalThis.api = { worker, sourcesFromConfig, storedPreferences, workspaceFromConfig, buildClashConfig, normalizePreferences, parsedYAMLSection };
 `, context);
 const api = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -99,31 +100,38 @@ rules:
 `;
 
 function createEnv() {
-	const data = new Map();
-	return {
-		TOKEN: 'test',
-		GUESTTOKEN: 'guest',
-		data,
-		KV: {
-			get: async key => data.get(key) ?? null,
-			put: async (key, value) => { data.set(key, value); }
-		}
-	};
+ const env = fixtureEnv(context.State);
+ const client = makeClient(req => api.worker.fetch(req, env));
+ let ready;
+ env.call = async (...args) => { await (ready ??= client.login()); return client.call(...args); };
+ return env;
 }
-
-function post(env, body, token = 'test') {
-	return api.worker.fetch(new Request('https://worker.example/' + token, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify(body)
-	}), env);
+function post(env, body, role = 'admin') {
+ if (role === 'guest') return api.worker.fetch(new Request('https://worker.example/guest',{method:'POST'}),env);
+ return env.call('/api/'+body.type, body.type === 'workspace' ? 'PUT' : 'POST',body,{'If-Match':`"${env.records.get('workspace')?.rev || 0}"`});
 }
-
+function savedSettings(env) {
+ return JSON.parse(env.data.get(env.records.get('workspace').key)).settings;
+}
+// Full provider and template fidelity belongs to the authenticated editor.
+async function savedPreview(env, client = 'mihomo') {
+ const res = await env.call('/api/workspace');
+ if (!res.ok) return res;
+ const {sources,activeTemplate,settings} = await res.json();
+ try {
+  const content = sources ?? api.sourcesFromConfig(activeTemplate);
+  const preferences = api.storedPreferences(settings,activeTemplate,content);
+  const preview = await post(env,{type:'preview',content,template:activeTemplate,preferences,client});
+  if (!preview.ok) return preview;
+  const data = await preview.json();
+  return new Response(data.config,{headers:{'x-config-warnings':encodeURIComponent(data.warnings.map(w=>w.message).join(' '))}});
+ } catch { return new Response(null,{status:422}); }
+}
 async function loadPanel(env) {
-	const response = await api.worker.fetch(new Request('https://worker.example/test?manage'), env);
-	const html = await response.text();
+ const response = await env.call('/admin');
+const html = await response.text();
 	assert.equal(response.status, 200);
-	const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+	const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
 	const elements = new Map();
 	const element = () => ({
 		value: '', checked: false, innerHTML: '', textContent: '', hidden: false, dataset: {},
@@ -141,9 +149,9 @@ async function loadPanel(env) {
 	};
 	const client = vm.createContext({
 		URL, TextEncoder, document,
-		location: { href: 'https://worker.example/test?manage', hash: '' },
+		location: { href: 'https://worker.example/admin', hash: '' },
 		addEventListener() {}, setTimeout: () => 1, clearTimeout() {},
-		fetch: (url, options) => api.worker.fetch(new Request(url, options), env)
+		fetch: (url, options) => env.call(url,options.method,options.body && JSON.parse(options.body),options.headers)
 	});
 	vm.runInContext(script + `
 globalThis.panel = { importFullConfig, importConfigFile, submitSmartImport, saveWorkspace, refreshPreview, downloadYAML, preferences, workspaceRequestBody, analyzeSmartImport };
@@ -177,7 +185,7 @@ rules:
 	await panel.saveWorkspace(true);
 	const reloaded = await loadPanel(env);
 	await reloaded.panel.refreshPreview(true);
-	const output = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	const output = await (await savedPreview(env)).text();
 	assert.equal(reloaded.document.getElementById('previewEditor').value, output);
 	for (const section of ['proxy-groups', 'proxy-providers']) {
 		assert.deepEqual(plain(api.parsedYAMLSection(output, section)), plain(api.parsedYAMLSection(config, section)));
@@ -197,7 +205,7 @@ rules:
   - MATCH,First`;
 	await panel.importFullConfig(config);
 	await panel.saveWorkspace(true);
-	const download = async () => (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	const download = async () => (await savedPreview(env)).text();
 	const output = await download();
 	for (const section of ['proxy-groups', 'proxy-providers']) {
 		assert.deepEqual(plain(api.parsedYAMLSection(output, section)), plain(api.parsedYAMLSection(config, section)));
@@ -218,7 +226,7 @@ test('legacy URL-only exclusions and order survive reload, label edits and save'
 		]
 	}));
 	const loadGroups = async () => {
-		const response = await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env);
+		const response = await savedPreview(env);
 		return plain(api.parsedYAMLSection(await response.text(), 'proxy-groups').map(g => g.use));
 	};
 	assert.deepEqual(await loadGroups(), [['B'], ['B', 'A']]);
@@ -340,7 +348,7 @@ test('explicitly clearing sources does not restore deleted template nodes and pr
 	const env = createEnv();
 	const response = await post(env, { type: 'workspace', ...workspace, content: '' });
 	assert.equal(response.status, 200);
-	const downloaded = await api.worker.fetch(new Request('https://worker.example/test'), env);
+	const downloaded = await savedPreview(env);
 	const output = await downloaded.text();
 	assert.deepEqual(plain(api.parsedYAMLSection(output, 'proxies')), []);
 	assert.equal(api.parsedYAMLSection(output, 'proxy-providers', null), null);
@@ -371,19 +379,17 @@ test('legacy KV restores groups truncated at 24 for both browser management and 
 	env.data.set('clash-template.yaml', workspace.template);
 	env.data.set('CONFIG.json', originalSettings);
 
-	const downloaded = await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env);
+	const downloaded = await savedPreview(env);
 	assert.equal(downloaded.status, 200);
 	assert.equal(await downloaded.text(), expected);
-	const browser = await api.worker.fetch(new Request('https://worker.example/test', {
-		headers: { 'user-agent': 'Mozilla/5.0' }
-	}), env);
+	const browser = await env.call('/admin');
 	assert.equal(browser.status, 200);
 	const { panel } = await loadPanel(env);
 	assert.equal(panel.preferences().groups.length, 27);
 	assert.ok(panel.preferences().groups.some(group => group.name === localName));
 	assert.equal(env.data.get('CONFIG.json'), originalSettings);
 	await panel.saveWorkspace(true);
-	assert.equal(JSON.parse(env.data.get('CONFIG.json')).groups.length, 27);
+	assert.equal(savedSettings(env).groups.length, 27);
 	assert.equal((await loadPanel(env)).panel.preferences().groups.length, 27);
 });
 
@@ -412,7 +418,7 @@ test('legacy local routing can recover even when the template has no group defin
 	env.data.set('LINK.txt', workspace.content);
 	env.data.set('clash-template.yaml', workspace.template);
 	env.data.set('CONFIG.json', JSON.stringify(workspace.preferences));
-	const downloaded = await api.worker.fetch(new Request('https://worker.example/test'), env);
+	const downloaded = await savedPreview(env);
 	assert.equal(downloaded.status, 200);
 	const output = await downloaded.text();
 	const group = plain(api.parsedYAMLSection(output, 'proxy-groups')).find(group => group.name === localName);
@@ -427,8 +433,8 @@ test('an unrecoverable stored rule shows an editable panel and an explicit subsc
 	env.data.set('LINK.txt', workspace.content);
 	env.data.set('clash-template.yaml', workspace.template);
 	env.data.set('CONFIG.json', JSON.stringify(workspace.preferences));
-	const downloaded = await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env);
-	assert.equal(downloaded.status, 422);
+	const downloaded = await savedPreview(env);
+	assert.equal(downloaded.status, 400);
 	assert.ok((await downloaded.json()).message.includes('Missing'));
 	const { panel, document } = await loadPanel(env);
 	assert.equal(panel.workspaceRequestBody().content, workspace.content);
@@ -439,7 +445,7 @@ test('an unrecoverable stored rule shows an editable panel and an explicit subsc
 	await panel.importFullConfig(fixture);
 	await panel.saveWorkspace(true);
 	assert.equal(document.getElementById('configErrorBanner').hidden, true);
-	assert.equal((await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).status, 200);
+	assert.equal((await savedPreview(env)).status, 200);
 });
 
 test('a preview validation error clears stale output and clears after the rule is corrected', async () => {
@@ -466,7 +472,7 @@ test('a source parsing failure still leaves the stored sources available for edi
 	assert.equal(panel.workspaceRequestBody().content, 'invalid-source');
 	assert.equal(document.getElementById('configErrorBanner').hidden, false);
 	assert.equal(document.getElementById('previewEditor').value, '');
-	assert.equal((await api.worker.fetch(new Request('https://worker.example/test'), env)).status, 422);
+	assert.equal((await savedPreview(env)).status, 422);
 });
 
 test('file import, panel save, reload, preview, and subscription download agree', async () => {
@@ -478,14 +484,14 @@ test('file import, panel save, reload, preview, and subscription download agree'
 	assert.equal(panel.preferences().groups.length, 27);
 	assert.equal(panel.preferences().groups[1].tolerance, 0);
 	await panel.saveWorkspace(true);
-	assert.equal(JSON.parse(env.data.get('CONFIG.json')).groups.length, 27);
+	assert.equal(savedSettings(env).groups.length, 27);
 	const reloaded = await loadPanel(env);
 	assert.deepEqual(plain(reloaded.panel.preferences()), plain(panel.preferences()));
-	const downloaded = await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env);
+	const downloaded = await savedPreview(env);
 	const preview = await post(env, { ...plain(reloaded.panel.workspaceRequestBody()), type: 'preview' });
-	assert.equal(downloaded.headers.get('content-type'), 'application/yaml; charset=utf-8');
+	assert.equal(downloaded.status, 200);
 	assert.equal(await downloaded.text(), (await preview.json()).config);
-	assert.equal((await post(env, plain(reloaded.panel.workspaceRequestBody()), 'guest')).status, 403);
+	assert.equal((await post(env, plain(reloaded.panel.workspaceRequestBody()), 'guest')).status, 404);
 });
 
 test('pasting a complete configuration uses full import instead of dropping its providers and groups', async () => {
@@ -510,7 +516,7 @@ test('the supplied reference is semantically identical after the full panel save
 	await panel.saveWorkspace(true);
 	const reloaded = await loadPanel(env);
 	await reloaded.panel.saveWorkspace(true);
-	const response = await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env);
+	const response = await savedPreview(env);
 	const output = await response.text();
 	const result = execFileSync(process.env.PYTHON || 'python', ['-c', `
 import sys, yaml
@@ -529,13 +535,13 @@ test('long rules, empty lists and malformed YAML never silently fall back or tru
 	const long = Array.from({ length: 2100 }, (_, i) => `DOMAIN,site${i}.example,DIRECT`);
 	workspace.preferences.rules = [...long, 'MATCH,Manual'];
 	assert.equal((await post(env, { type: 'workspace', ...workspace })).status, 200);
-	const saved = env.data.get('CONFIG.json');
-	const download = async () => (await api.worker.fetch(new Request('https://worker.example/test'), env)).text();
+	const saved = env.records.get('workspace').key;
+	const download = async () => (await savedPreview(env)).text();
 	assert.deepEqual(plain(api.parsedYAMLSection(await download(), 'rules')), workspace.preferences.rules);
 	for (const rules of ['- RULE-SET,missing,Manual', '- MATCH,', 'DOMAIN,missing,DIRECT', '- "MATCH,Manual', '- DOMAIN,a,DIRECT\n    - MATCH,Manual']) {
 		workspace.preferences.rules = rules;
 		assert.equal((await post(env, { type: 'workspace', ...workspace })).status, 400, rules);
-		assert.equal(env.data.get('CONFIG.json'), saved);
+		assert.equal(env.records.get('workspace').key, saved);
 	}
 	workspace.preferences.rules = '[]';
 	workspace.preferences.ruleProviders = '{}';
@@ -564,7 +570,7 @@ test('filtered drag, bulk routing, delete, undo and paste retain hidden rows and
 	await panel.saveWorkspace(true);
 	const reloaded = await loadPanel(env);
 	await reloaded.panel.refreshPreview();
-	const output = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	const output = await (await savedPreview(env)).text();
 	assert.equal(reloaded.document.getElementById('previewEditor').value, output);
 	assert.deepEqual(plain(api.parsedYAMLSection(output, 'rules')), expected);
 });
@@ -602,11 +608,12 @@ test('concurrent saves serialize changes and stale previews cannot overwrite sub
 	const preview = panel.refreshPreview(true);
 	vm.runInContext('insertPolicy()',client);
 	const second = panel.saveWorkspace(true);
+	await new Promise(resolve => setImmediate(resolve));
 	assert.deepEqual(starts, ['workspace','preview']);
 	resume();
 	await Promise.all([first, second, preview]);
 	assert.deepEqual(starts, ['workspace','preview','workspace']);
-	assert.match(JSON.parse(env.data.get('CONFIG.json')).rules,/example.com,Manual/);
+	assert.match(savedSettings(env).rules,/example.com,Manual/);
 	assert.equal(document.getElementById('previewEditor').value,'');
 });
 
@@ -681,7 +688,7 @@ test('batch enable/disable, target/client partial failures, and delete confirmat
 	run(`selectRows(true); batchEnable(false);`);
 	assert.ok(run(`rulePolicies.every(r => r.enabled === false)`));
 	await panel.saveWorkspace(true);
-	const disabledOutput = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	const disabledOutput = await (await savedPreview(env)).text();
 	assert.deepEqual(plain(api.parsedYAMLSection(disabledOutput, 'rules')), []);
 
 	// Re-enable all, reload, and verify partial failure when changing clients to Clash Classic on GEOSITE rule
@@ -724,7 +731,7 @@ test('priority jump modal, sort mode guard, and rule match tester reflect exact 
 	run(`openJumpRowModal(3); el('jumpRowInput').value = '1'; submitJumpRow();`);
 	assert.equal(run(`rulePolicies[0].type`), 'GEOIP');
 	await panel.saveWorkspace(true);
-	const output = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	const output = await (await savedPreview(env)).text();
 	assert.equal(plain(api.parsedYAMLSection(output, 'rules'))[0], 'GEOIP,CN,Local');
 
 	// Rule match tester evaluates active rules top-to-bottom and skips disabled rules
@@ -743,7 +750,7 @@ test('multi-client generation and compatibility warnings handle Mihomo vs Clash 
 	assert.equal((await post(env, { type: 'workspace', ...workspace })).status, 200);
 
 	// Mihomo (default) includes mrs provider, GEOSITE, REJECT-DROP, and mihomo-scoped rules
-	const mihomoRes = await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env);
+	const mihomoRes = await savedPreview(env);
 	assert.equal(mihomoRes.status, 200);
 	const mihomoYAML = await mihomoRes.text();
 	const mihomoRules = plain(api.parsedYAMLSection(mihomoYAML, 'rules'));
@@ -765,7 +772,7 @@ test('multi-client generation and compatibility warnings handle Mihomo vs Clash 
 	assert.ok(!clashRules.some(r => r.includes('service.example')));
 	assert.equal(api.parsedYAMLSection(previewJson.config, 'rule-providers', null), null);
 
-	const clashRes = await api.worker.fetch(new Request('https://worker.example/sub?token=guest&client=clash'), env);
+	const clashRes = await savedPreview(env,'clash');
 	assert.equal(clashRes.status, 200);
 	assert.ok(decodeURIComponent(clashRes.headers.get('x-config-warnings') || '').includes('GEOSITE'));
 });
@@ -792,7 +799,7 @@ test('legacy rules and disabled/client-scoped YAML round-trip cleanly across sav
 
 	// Saving and reloading preserves disabled rule without emitting it to active Clash YAML
 	await panel.saveWorkspace(true);
-	const downloaded = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	const downloaded = await (await savedPreview(env)).text();
 	const activeOut = plain(api.parsedYAMLSection(downloaded, 'rules'));
 	assert.ok(!activeOut.some(r => r.includes('paused.example')));
 	assert.match(downloaded, /# \[disabled\] DOMAIN-SUFFIX,paused\.example,Local # pause note @clients=mihomo/);
@@ -863,8 +870,8 @@ test('KV outages and malformed settings are not treated as a fresh workspace', a
 		const env = createEnv();
 		env.data.set('CONFIG.json', '{incomplete');
 		if (failRead) env.KV.get = async () => { throw new Error('offline'); };
-		for (const path of ['test?manage', 'sub?token=guest']) {
-			assert.equal((await api.worker.fetch(new Request('https://worker.example/' + path), env)).status, 503);
+		for (const path of ['/admin', '/api/workspace']) {
+			assert.equal((await env.call(path)).status, 503);
 		}
 		assert.equal((await post(env, { type: 'workspace', ...api.workspaceFromConfig(fixture) })).status, 503);
 		assert.deepEqual([...env.data], [['CONFIG.json', '{incomplete']]);
@@ -881,17 +888,17 @@ test('client-specific fallbacks do not shadow each other and empty output stays 
 	assert.doesNotMatch(document.getElementById('policyRows').innerHTML, /位于 MATCH/);
 	await panel.saveWorkspace(true);
 	for (const [target, name] of [['clash', 'Ads'], ['mihomo', 'CatchAll']]) {
-		const response = await api.worker.fetch(new Request('https://worker.example/guest?client=' + target), env);
+		const response = await savedPreview(env,target);
 		assert.deepEqual(plain(api.parsedYAMLSection(await response.text(), 'rules')).filter(r => r.startsWith('MATCH,')), ['MATCH,' + name]);
 	}
 	run('selectRows(true); batchEnable(false)');
 	await panel.saveWorkspace(true);
-	const disabled = await (await api.worker.fetch(new Request('https://worker.example/guest'), env)).text();
+	const disabled = await (await savedPreview(env)).text();
 	await panel.importFullConfig(disabled);
 	assert.equal(run('rulePolicies.filter(r=>r.enabled === false).length'), 6);
 	run('selectRows(true); deleteRows()');
 	await panel.saveWorkspace(true);
-	const empty = await (await api.worker.fetch(new Request('https://worker.example/guest'), env)).text();
+	const empty = await (await savedPreview(env)).text();
 	assert.match(empty, /\nrules: \[\]\s*$/);
 });
 

@@ -1,61 +1,10 @@
 <!-- PAGE 1: 仪表盘 OVERVIEW -->
 <section class="view-page" data-page="overview">
   <div class="settings-section hero-sub-card">
-    <div class="settings-section-label">
-      <span>订阅分发与快速导入</span>
-      <span class="pill pill-accent">即时生成 · 零旧缓存</span>
-    </div>
-    <div class="sub-endpoint-group">
-      <div class="sub-endpoint-item">
-        <div class="sub-box-head">
-          <span class="sub-box-label">
-            <span data-icon="link" data-icon-size="15"></span>
-            <span>主订阅地址 (推荐)</span>
-          </span>
-          <span class="sub-box-hint">具有当前凭据完整权限</span>
-        </div>
-        <div class="sub-url-row">
-          <textarea class="sub-url-input mono" id="primaryURLInput" readonly rows="2" aria-label="主订阅地址" onclick="this.select()">{{PRIMARY_URL}}</textarea>
-          <div class="sub-url-actions">
-            <button type="button" class="btn btn-primary btn-sm" onclick="copyText(primaryURL, this)">
-              <span data-icon="copy" data-icon-size="14"></span>
-              <span>复制</span>
-            </button>
-          </div>
-        </div>
-        <div class="sub-quick-actions">
-          <button type="button" class="btn btn-tinted btn-sm" onclick="importClashVerge(primaryURL)">
-            <span data-icon="bolt" data-icon-size="14"></span>
-            <span>一键导入 Clash Verge / Mihomo</span>
-          </button>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="openQRModal(primaryURL)">
-            <span data-icon="qr" data-icon-size="14"></span>
-            <span>手机扫码导入</span>
-          </button>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="downloadYAML()">
-            <span data-icon="download" data-icon-size="14"></span>
-            <span>下载配置文件 (.yaml)</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="sub-endpoint-item">
-        <div class="sub-box-head">
-          <span class="sub-box-label">
-            <span data-icon="lock" data-icon-size="15"></span>
-            <span>访客只读订阅 (分享给他人)</span>
-          </span>
-          <span class="sub-box-hint">仅限拉取配置，无管理权限</span>
-        </div>
-        <div class="sub-url-row">
-          <textarea class="sub-url-input mono" id="guestURLInput" readonly rows="2" aria-label="访客只读订阅地址" onclick="this.select()">{{GUEST_URL}}</textarea>
-          <div class="sub-url-actions">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(guestURL, this)">复制</button>
-            <button type="button" class="btn btn-tinted btn-sm" onclick="importClashVerge(guestURL)">导入 Verge</button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <div class="settings-section-label"><span>订阅 Token</span><button class="btn btn-secondary btn-sm" onclick="downloadYAML()">下载预览 YAML</button></div>
+    <p>仅分发已授权的手动节点，使用独立基础配置。远程源尚未开放。新密钥仅显示一次。</p>
+    <form id="tokenCreate" class="token-row"><input required maxlength="80" placeholder="名称，例如手机" aria-label="Token 名称"><button class="btn btn-primary btn-sm">创建 Token</button><button type="button" id="tokenReload" class="btn btn-secondary btn-sm">刷新列表</button></form>
+    <div id="tokenList" aria-live="polite"></div>
   </div>
 
   <!-- Metrics Grid -->

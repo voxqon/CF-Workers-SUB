@@ -1,0 +1,19 @@
+name = "sub"
+main = "_worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+PUBLIC_ORIGIN = "https://worker.example"
+ADMIN_EPOCH = "1"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "REPLACE_KV_ID"
+
+[[durable_objects.bindings]]
+name = "STATE"
+class_name = "WorkspaceState"
+
+[[migrations]]
+tag = "workspace-v1"
+new_sqlite_classes = ["WorkspaceState"]

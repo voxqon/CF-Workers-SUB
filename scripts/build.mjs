@@ -23,6 +23,44 @@ function escapeEndStyle(source) {
 	return source.replace(/<\/style>/gi, '<\\/style>');
 }
 
+// Compile trusted UI attributes into a fixed handler table. Runtime values
+// travel only in data attributes, never through eval or an inline handler.
+function eventCompiler() {
+	const handlers = new Map();
+	const types = new Set();
+	function compile(source) {
+		return source.replace(/\son([a-z]+)="([^"]*)"/g, (_, type, expression) => {
+			types.add(type);
+			const attrs = [];
+			function arg(value, numeric) {
+				const name = `data-${type}-arg${attrs.length}`;
+				attrs.push(`${name}="${value}"`);
+				const read = `this.getAttribute('${name}')`;
+				return numeric ? `Number(${read})` : read;
+			}
+			const code = expression
+				.replace(/&quot;(' \+ escapeText\(other.id\) \+ ')&quot;/g, (_, value) => arg(value, false))
+				.replace(/'\$\{key\}'/g, () => arg('${key}', false))
+				.replace(/\$\{[^}]+\}|' \+ (?:[\w.]+|\(idx [+-] 1\)) \+ '/g, value => arg(value, true))
+				.replaceAll("\\'", "'");
+			if (code.includes('${') || code.includes("' + ")) throw new Error('Unsupported dynamic event: ' + type);
+			if (!handlers.has(code)) handlers.set(code, handlers.size);
+			return ` data-action-${type}="${handlers.get(code)}" ${attrs.join(' ')}`;
+		});
+	}
+	function script() {
+		const functions = Array.from(handlers.keys(), code => `function(event){${code}}`);
+		return `const uiHandlers = [${functions.join(',\n')}];
+for (const type of ${JSON.stringify([...types])}) {
+  document.addEventListener(type, event => {
+    const attr = 'data-action-' + type;
+    const target = event.target.closest?.('[' + attr + ']');
+    if (target) uiHandlers[Number(target.getAttribute(attr))]?.call(target, event);
+  }, type === 'blur' || type === 'focus');
+}`;
+	}
+	return { compile, script };
+}
 export function buildWorkerSource() {
 	const cssFiles = [
 		'src/ui/styles/tokens.css',
@@ -36,23 +74,27 @@ export function buildWorkerSource() {
 
 	const shellHTML = readUTF8('src/ui/templates/shell.html').trim();
 	const pagesHTML = readUTF8('src/ui/templates/pages.html').trim();
-	const uiBodyHTML = shellHTML.split('{{PAGES_CONTENT}}').join(pagesHTML);
+	const events = eventCompiler();
+	if (shellHTML.split('{{PAGES_CONTENT}}').length !== 2) throw new Error('Expected one pages marker');
+	const uiBodyHTML = events.compile(shellHTML.replace('{{PAGES_CONTENT}}', () => pagesHTML));
 
 	const jsFiles = [
 		'src/ui/scripts/icons.js',
 		'src/ui/scripts/qr.js',
 		'src/ui/scripts/theme.js',
 		'src/ui/scripts/ui.js',
+		'src/ui/scripts/tokens.js',
 		'src/ui/scripts/app.js'
 	];
-	const uiClientJS = escapeEndScript(jsFiles.map(readUTF8).join('\n\n').trim());
+	const uiClientJS = escapeEndScript(events.compile(jsFiles.map(readUTF8).join('\n\n').trim()) + '\n' + events.script());
 
 	const constantsSrc = stripModuleSyntax(readUTF8('src/worker/constants.js'));
-	const apiSrc = stripModuleSyntax(readUTF8('src/worker/api.js'));
+	const apiSrc = ['auth', 'state', 'tokens', 'api'].map(name => stripModuleSyntax(readUTF8(`src/worker/${name}.js`))).join('\n\n');
 	const yamlSrc = stripModuleSyntax(readUTF8('src/worker/yaml.js'));
 	let templateSrc = stripModuleSyntax(readUTF8('src/worker/template.js'));
 
 	const replacements = [
+		["/* __INLINE_LOGIN__ */ ''", JSON.stringify(readUTF8('src/ui/templates/login.html'))],
 		["/* __INLINE_UI_STYLES__ */ ''", JSON.stringify(uiStyles)],
 		["/* __INLINE_UI_THEME_HEAD_JS__ */ ''", JSON.stringify(uiThemeHeadJS)],
 		["/* __INLINE_UI_BODY_HTML__ */ ''", JSON.stringify(uiBodyHTML)],
@@ -75,6 +117,7 @@ export function buildWorkerSource() {
 		yamlSrc,
 		'',
 		templateSrc,
+		'export { WorkspaceState };',
 		''
 	].join('\n');
 }

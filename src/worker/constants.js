@@ -1,4 +1,3 @@
-export const DEFAULT_TOKEN = 'auto';
 export const DEFAULT_NAME = 'Clash Verge Hub';
 export const DEFAULT_CONFIG = `mixed-port: 7890
 allow-lan: false

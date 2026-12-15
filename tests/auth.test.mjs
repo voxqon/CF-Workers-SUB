@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import worker, { WorkspaceState } from '../_worker.js';
+import { fixtureEnv, client } from './helpers.mjs';
+
+function setup() {
+ const env = fixtureEnv(WorkspaceState);
+ return { env, ...client(req => worker.fetch(req, env)) };
+}
+const version = rev => ({ 'If-Match': `"${rev}"` });
+const versions = { ...version(1), 'X-Catalog-Version':'1', 'X-Workspace-Version':'1' };
+const createHeaders = () => ({ 'Idempotency-Key':crypto.randomUUID() });
+test('fixed routes, same-origin login, rate limits and no anonymous workspace reads', async () => {
+ const { env, call } = setup();
+ let reads = 0;
+ env.KV.get = () => { reads++; };
+ for (const path of ['/auto','/auto?manage','/admin?manage=0','/admin?token=abc','/sub?token=guest','/prefix/auto']) assert.equal((await call(path)).status,404);
+ assert.equal((await call('/admin')).status,303);
+ assert.equal((await call('/login')).status,200);
+ assert.equal((await call('/sub?token=x&token=y')).status,400);
+ for (const path of ['workspace','session','tokens','catalog']) assert.equal((await call('/api/'+path)).status,401);
+ for (const path of ['preview','import-config','logout','tokens','tokens/preview','catalog/refresh']) assert.equal((await call('/api/'+path,'POST',{})).status,401);
+ assert.equal(reads,0);
+ assert.equal((await call('/api/login','POST',{}, {Origin:'https://other.example'})).status,403);
+ for (let i=0;i<5;i++) assert.equal((await call('/api/login','POST',{username:'unknown',password:'bad'})).status,401);
+ const blocked = await call('/api/login','POST',{});
+ assert.equal(blocked.status,429);
+ assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
+});
+test('CSRF, idle and absolute expiry, epoch rotation and no downgrade', async () => {
+ const { env, login, call } = setup();
+ const res = await login();
+ assert.match(res.headers.get('Set-Cookie'),/^__Host-session=.{43}; Secure; HttpOnly; SameSite=Strict; Path=\/$/);
+ for (const headers of [{'X-CSRF-Token':''},{Origin:''},{'X-Requested-With':''}]) assert.equal((await call('/api/logout','POST',{},headers)).status,403);
+ for (const field of ['last','start']) {
+  const key = [...env.records.keys()].find(k=>k.startsWith('session:'));
+  env.records.get(key)[field] -= field === 'last' ? 1800000 : 28800000;
+  assert.equal((await call('/api/session')).status,401);
+  await login();
+ }
+ env.ADMIN_EPOCH='2';
+ assert.equal((await call('/api/session')).status,401);
+ env.ADMIN_EPOCH='1';
+ assert.equal((await call('/api/session')).status,503);
+});
+test('isolated downloads, revisions, lost response, revocation during KV read and deletion', async () => {
+ const { env, login, call } = setup();
+ await login();
+ const body = {content:'trojan://first@one.example:443#A\ntrojan://second@two.example:443#B\nhttps://feed.example/secret',template:''};
+ const save = headers => call('/api/workspace','PUT',body,headers);
+ assert.equal((await save()).status,428);
+ assert.equal((await save(version(0))).status,200);
+ assert.equal((await save(version(0))).status,412);
+ const nodes = (await (await call('/api/catalog')).json()).nodes;
+ const get = secret => call('/sub?token='+secret,'GET',undefined,{'User-Agent':'Mozilla/5.0'});
+ const create = async (name,index) => {
+  const headers = createHeaders();
+  const res = await call('/api/tokens','POST',{name},headers);
+  assert.equal(res.status,201);
+  assert.equal((await call('/api/tokens','POST',{name},headers)).status,409);
+  const item = await res.json();
+  assert.equal((await get(item.secret)).status,404);
+  const patch = {enabled:true,acl:{mode:'only',ids:[nodes[index].id]}};
+  const path = '/api/tokens/'+item.id;
+  assert.equal((await call(path,'PATCH',patch,version(1))).status,409);
+  assert.equal((await call(path,'PATCH',patch,versions)).status,200);
+  return {...item,path};
+ };
+ const a = await create('A',0), b = await create('B',1);
+ const list = await (await call('/api/tokens')).text();
+ assert.doesNotMatch(list,/digest|secret/);
+ assert.ok(!JSON.stringify([...env.records]).includes(a.secret));
+ const download = await get(a.secret);
+ assert.equal(download.status,200);
+ assert.equal(download.headers.get('Cache-Control'),'private, no-store');
+ const text = await download.text();
+ assert.match(text,/one.example/);
+ assert.doesNotMatch(text,/two.example|second|feed.example/);
+ const original = env.KV.get;
+ let release, entered;
+ const gate = new Promise(resolve=>{release=resolve;});
+ const started = new Promise(resolve=>{entered=resolve;});
+ env.KV.get = async k => { entered(); await gate; return original(k); };
+ const pending = get(a.secret);
+ await started;
+ const reset = await (await call(a.path+'/reset','POST',{},version(2))).json();
+ release();
+ assert.equal((await pending).status,404);
+ assert.equal((await get(a.secret)).status,404);
+ assert.equal((await get(reset.secret)).status,200);
+ assert.equal((await call(a.path,'PATCH',{enabled:false},version(2))).status,412);
+ assert.equal((await call(a.path,'PATCH',{enabled:false},version(3))).status,200);
+ assert.equal((await get(reset.secret)).status,404);
+ assert.equal((await call(a.path,'PATCH',{enabled:true},version(4))).status,200);
+ assert.equal((await get(reset.secret)).status,200);
+ assert.equal((await call(a.path,'DELETE',{},version(5))).status,204);
+ assert.equal((await get(reset.secret)).status,404);
+ assert.match(await (await get(b.secret)).text(),/two.example/);
+});
+
+test('removed manual identities cannot restore old grants; missing exclusions fail closed', async () => {
+ const {login,call} = setup();
+ await login();
+ const save = async (content, n) => assert.equal((await call('/api/workspace','PUT',{content,template:''},version(n))).status,200);
+ const link = 'trojan://red@red.example:443#Red';
+ const other = 'trojan://green@green.example:443#Green';
+ await save(link+'\n'+other,0);
+ const catalog = async () => (await (await call('/api/catalog')).json()).nodes;
+ const id = (await catalog())[0].id;
+ const requests=[];
+ for (const mode of ['only','except']) {
+  const t = await (await call('/api/tokens','POST',{name:mode},createHeaders())).json();
+  const sub = () => call('/sub?token='+t.secret+'&client=clash');
+  const edit = (data,headers) => call('/api/tokens/'+t.id,'PATCH',data,headers);
+  assert.equal((await edit({enabled:true},version(1))).status,200);
+  assert.equal((await sub()).status,403);
+  assert.equal((await edit({acl:{mode,ids:[id]}},{...versions,...version(2)})).status,200);
+  const result = await (await sub()).text();
+  assert.ok(result.includes(mode==='only'?'red.example':'green.example'));
+  assert.ok(!result.includes(mode==='only'?'green.example':'red.example'));
+  requests.push(sub);
+ }
+ await save(other+'\n'+link.replace('#Red','#New'),1);
+ assert.equal((await catalog())[1].id,id);
+ await save(other,2);
+ await save(other+'\n'+link,3);
+ assert.notEqual((await catalog())[1].id,id);
+ for (const get of requests) assert.equal((await get()).status,403);
+});

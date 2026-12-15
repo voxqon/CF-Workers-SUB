@@ -1,0 +1,105 @@
+function publicToken({ id, name, enabled, rev, generation, acl }) {
+	return { id, name, enabled, rev, generation, acl };
+}
+async function manualNodes(env, ws, previous) {
+	const input = normalizeInput(parseInput(ws.sources ?? sourcesFromConfig(ws.activeTemplate)));
+	const nodes = [];
+	const seen = new Set();
+	for (const { node, name } of input.nodes) {
+		const identity = typeof node === 'string' ? node.split('#')[0] : JSON.stringify({ ...node, name: undefined });
+		const fingerprint = await mac(env.IDENTITY_KEY, 'manual:' + identity);
+		const id = previous ? previous.get(fingerprint) || crypto.randomUUID() : ws.identities?.[fingerprint] || fingerprint;
+		if (previous) previous.set(fingerprint, id);
+		if (!seen.has(id)) nodes.push({ id, name, node, fingerprint });
+		seen.add(id);
+	}
+	return nodes;
+}
+async function catalog(env, pointer) {
+	const ws = await snapshot(env, pointer);
+	const nodes = await manualNodes(env, ws);
+	return { nodes, enabled: normalizePreferences(ws.settings).useNodes, rev: pointer?.rev || 0 };
+}
+function permitted(cat, acl) {
+	if (!cat.enabled || !Array.isArray(acl?.ids) || !['only','except'].includes(acl.mode)) return [];
+	if (acl.mode === 'except' && acl.ids.some(id => !cat.nodes.some(n => n.id === id))) return [];
+	return cat.nodes.filter(n => acl.ids.includes(n.id) === (acl.mode === 'only'));
+}
+async function tokenAPI(state, authenticated, request, path, data, pointer) {
+	const { env } = state;
+	const method = request.method;
+	const preview = path === '/api/tokens/preview';
+	const refresh = path === '/api/catalog/refresh';
+	const create = path === '/api/tokens' && method === 'POST';
+	const reset = path.endsWith('/reset');
+	const id = create ? crypto.randomUUID() : path.split('/')[3];
+	const key = 'token:' + id;
+	const secret = create || reset ? `s1.${id}.${randomSecret()}` : null;
+	const digest = secret && await mac(env.TOKEN_PEPPER, secret);
+	const requestId = request.headers.get('Idempotency-Key');
+	if (create && !/^[a-f0-9-]{36}$/.test(requestId)) return problem(400, '需要请求 ID');
+	if (refresh && Object.keys(data).length) return problem(400);
+	const cat = method === 'GET' || refresh || preview || data.acl !== undefined ? await catalog(env, pointer) : null;
+	return authenticated(async tx => {
+		if (cat && (await tx.get('workspace'))?.key !== pointer?.key) return problem(409, '目录已变化');
+		if (path === '/api/catalog' || refresh) return jsonResponse({ rev: cat.rev, enabled: cat.enabled, nodes: cat.nodes.map(({id,name}) => ({id,name})) });
+		if (method === 'GET') {
+			const tokens = Array.from((await tx.list({ prefix: 'token:' })).values(), t => ({ ...publicToken(t), count: t.enabled ? permitted(cat, t.acl).length : 0 }));
+			return jsonResponse({ tokens, rev: cat.rev });
+		}
+		const current = await tx.get(key);
+		if (!preview && !create) {
+			if (!current) return problem(404);
+			const failure = matchVersion(request, current.rev);
+			if (failure) return failure;
+		}
+		const fields = create ? ['name'] : method === 'PATCH' ? ['name','enabled','acl'] : preview ? ['acl'] : [];
+		if (Object.keys(data).some(k => !fields.includes(k))) return problem(400);
+		if (preview || data.acl !== undefined) {
+			if (request.headers.get('X-Catalog-Version') !== String(cat.rev) || request.headers.get('X-Workspace-Version') !== String(cat.rev)) return problem(409, '请重新加载目录并确认权限');
+			const acl = data.acl;
+			if (!['only','except'].includes(acl?.mode) || !Array.isArray(acl.ids) || Object.keys(acl).length !== 2 || acl.ids.some(x => !cat.nodes.some(n => n.id === x))) return problem(400, '无效的节点权限');
+			if (preview) return jsonResponse({ ids: permitted(cat, acl).map(n => n.id) });
+		}
+		if (method === 'DELETE') {
+			await tx.delete(key);
+			await tx.put('deleted:' + id, true);
+			return new Response(null, { status: 204 });
+		}
+		const token = create ? { id, name: data.name, enabled: false, acl: { mode: 'only', ids: [] }, rev: 1, generation: 1, digest } : { ...current, ...data, rev: current.rev + 1 };
+		if (typeof token.name !== 'string' || !token.name.trim() || token.name.length > 80 || typeof token.enabled !== 'boolean') return problem(400, '请检查名称和状态');
+		if (create) {
+			if (current || await tx.get('deleted:' + id) || await tx.get('created:' + requestId)) return problem(409, '请求重复，请检查列表');
+			await tx.put('created:' + requestId, id);
+		}
+		if (reset) { token.digest = digest; token.generation++; }
+		await tx.put(key, token);
+		return jsonResponse({ ...publicToken(token), ...(secret ? { secret } : {}) }, create ? 201 : 200);
+	});
+}
+async function download({ db, env }, url) {
+	const secret = url.searchParams.get('token');
+	const match = /^s1\.([a-f0-9-]{36})\.[\w-]{43}$/.exec(secret);
+	if (!match) return problem(404);
+	const key = 'token:' + match[1];
+	const digest = await mac(env.TOKEN_PEPPER, secret);
+	const check = () => db.transaction(async tx => {
+		const token = await tx.get(key);
+		if (!token?.enabled || !equal(token.digest, digest)) return null;
+		return { token, pointer: await tx.get('workspace') };
+	});
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const before = await check();
+		if (!before) return problem(404);
+		const allowed = permitted(await catalog(env, before.pointer), before.token.acl);
+		if (!allowed.length) return problem(403, '无授权节点');
+		const source = allowed.map(({ node }) => typeof node === 'string' ? node : JSON.stringify(node)).join('\n');
+		const output = buildClashConfigWithReport(source, DEFAULT_CONFIG, DEFAULT_PREFERENCES, { client: url.searchParams.get('client') }).config;
+		const after = await check();
+		if (!after || before.token.generation !== after.token.generation) return problem(404);
+		if (before.token.rev === after.token.rev && before.pointer?.key === after.pointer?.key) {
+			return new Response(output, { headers: { 'Content-Type': 'application/yaml; charset=utf-8', 'Content-Disposition': `attachment; filename*=utf-8''${encodeURIComponent(env.SUBNAME || DEFAULT_NAME)}.yaml`, 'profile-update-interval': '6' } });
+		}
+	}
+	return problem(503);
+}
