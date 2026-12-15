@@ -1,0 +1,263 @@
+:root {
+  color-scheme: light;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  /* Spacing & Layout Scale (4px / 8px system) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-pill: 9999px;
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-fast: 160ms;
+  --dur-base: 220ms;
+  --dur-slow: 300ms;
+
+  /* Layout Dimensions */
+  --sidebar-width: 252px;
+  --toolbar-height: 58px;
+  --tabbar-height: 58px;
+  --content-max-width: 1180px;
+
+  /* Light Surfaces */
+  --bg-canvas: #F5F5F7;
+  --bg-surface: #FFFFFF;
+  --bg-surface-secondary: #F2F2F7;
+  --bg-surface-tertiary: #E5E5EA;
+  --bg-input: #FFFFFF;
+  --bg-glass: rgba(255, 255, 255, 0.78);
+  --bg-glass-strong: rgba(255, 255, 255, 0.90);
+  --bg-glass-fallback: #FFFFFF;
+  --bg-code: #FAFAFC;
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-active: rgba(0, 0, 0, 0.07);
+
+  /* Light Typography */
+  --text-primary: #1D1D1F;
+  --text-secondary: #6E6E73;
+  --text-tertiary: #86868B;
+  --text-on-accent: #FFFFFF;
+
+  /* Light Semantic & Accent */
+  --accent: #007AFF;
+  --accent-hover: #0062CC;
+  --accent-soft: rgba(0, 122, 255, 0.11);
+  --accent-ring: rgba(0, 122, 255, 0.30);
+
+  --success: #34C759;
+  --success-text: #1B7F37;
+  --success-soft: rgba(52, 199, 89, 0.14);
+
+  --warning: #FF9500;
+  --warning-text: #9E4B00;
+  --warning-soft: rgba(255, 149, 0, 0.14);
+
+  --danger: #FF3B30;
+  --danger-text: #C91D14;
+  --danger-soft: rgba(255, 59, 48, 0.12);
+
+  --indigo: #5856D6;
+  --indigo-text: #4240B8;
+  --indigo-soft: rgba(88, 86, 214, 0.12);
+
+  --purple: #AF52DE;
+  --purple-text: #8930B8;
+  --purple-soft: rgba(175, 82, 222, 0.12);
+
+  --teal: #00A6B4;
+  --teal-text: #007A85;
+  --teal-soft: rgba(0, 166, 180, 0.12);
+
+  /* Light Borders & Elevations */
+  --border-hairline: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --glass-border: rgba(255, 255, 255, 0.70);
+  --glass-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.90);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+
+  /* Light Controls */
+  --switch-off: rgba(120, 120, 128, 0.24);
+  --switch-knob: #FFFFFF;
+  --segmented-bg: rgba(118, 118, 128, 0.12);
+  --segmented-thumb: #FFFFFF;
+  --backdrop-scrim: rgba(0, 0, 0, 0.30);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.20);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.34);
+
+  /* Light YAML Syntax */
+  --yaml-key: #0550AE;
+  --yaml-dash: #6E6E73;
+  --yaml-string: #116329;
+  --yaml-number: #9A5500;
+  --yaml-bool: #8250DF;
+  --yaml-comment: #6E7781;
+  --yaml-url: #0969DA;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg-canvas: #000000;
+    --bg-surface: #1C1C1E;
+    --bg-surface-secondary: #2C2C2E;
+    --bg-surface-tertiary: #3A3A3C;
+    --bg-input: #2C2C2E;
+    --bg-glass: rgba(28, 28, 30, 0.78);
+    --bg-glass-strong: rgba(38, 38, 41, 0.88);
+    --bg-glass-fallback: #1C1C1E;
+    --bg-code: #141416;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(255, 255, 255, 0.11);
+
+    --text-primary: #F5F5F7;
+    --text-secondary: #A1A1A6;
+    --text-tertiary: #8E8E93;
+    --text-on-accent: #FFFFFF;
+
+    --accent: #0A84FF;
+    --accent-hover: #409CFF;
+    --accent-soft: rgba(10, 132, 255, 0.20);
+    --accent-ring: rgba(10, 132, 255, 0.40);
+
+    --success: #30D158;
+    --success-text: #4CE070;
+    --success-soft: rgba(48, 209, 88, 0.18);
+
+    --warning: #FF9F0A;
+    --warning-text: #FFD60A;
+    --warning-soft: rgba(255, 159, 10, 0.18);
+
+    --danger: #FF453A;
+    --danger-text: #FF6961;
+    --danger-soft: rgba(255, 69, 58, 0.20);
+
+    --indigo: #5E5CE6;
+    --indigo-text: #9896FF;
+    --indigo-soft: rgba(94, 92, 230, 0.22);
+
+    --purple: #BF5AF2;
+    --purple-text: #DA8FFF;
+    --purple-soft: rgba(191, 90, 242, 0.22);
+
+    --teal: #64D2FF;
+    --teal-text: #70D7FF;
+    --teal-soft: rgba(100, 210, 255, 0.18);
+
+    --border-hairline: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --glass-border: rgba(255, 255, 255, 0.12);
+    --glass-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+
+    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.45);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.60);
+    --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+
+    --switch-off: rgba(120, 120, 128, 0.36);
+    --switch-knob: #FFFFFF;
+    --segmented-bg: rgba(118, 118, 128, 0.26);
+    --segmented-thumb: #3A3A3C;
+    --backdrop-scrim: rgba(0, 0, 0, 0.62);
+    --scrollbar-thumb: rgba(255, 255, 255, 0.22);
+    --scrollbar-thumb-hover: rgba(255, 255, 255, 0.36);
+
+    --yaml-key: #79C0FF;
+    --yaml-dash: #8E8E93;
+    --yaml-string: #7EE787;
+    --yaml-number: #FFB86C;
+    --yaml-bool: #D2A8FF;
+    --yaml-comment: #8E8E93;
+    --yaml-url: #58A6FF;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #000000;
+  --bg-surface: #1C1C1E;
+  --bg-surface-secondary: #2C2C2E;
+  --bg-surface-tertiary: #3A3A3C;
+  --bg-input: #2C2C2E;
+  --bg-glass: rgba(28, 28, 30, 0.78);
+  --bg-glass-strong: rgba(38, 38, 41, 0.88);
+  --bg-glass-fallback: #1C1C1E;
+  --bg-code: #141416;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.11);
+
+  --text-primary: #F5F5F7;
+  --text-secondary: #A1A1A6;
+  --text-tertiary: #8E8E93;
+  --text-on-accent: #FFFFFF;
+
+  --accent: #0A84FF;
+  --accent-hover: #409CFF;
+  --accent-soft: rgba(10, 132, 255, 0.20);
+  --accent-ring: rgba(10, 132, 255, 0.40);
+
+  --success: #30D158;
+  --success-text: #4CE070;
+  --success-soft: rgba(48, 209, 88, 0.18);
+
+  --warning: #FF9F0A;
+  --warning-text: #FFD60A;
+  --warning-soft: rgba(255, 159, 10, 0.18);
+
+  --danger: #FF453A;
+  --danger-text: #FF6961;
+  --danger-soft: rgba(255, 69, 58, 0.20);
+
+  --indigo: #5E5CE6;
+  --indigo-text: #9896FF;
+  --indigo-soft: rgba(94, 92, 230, 0.22);
+
+  --purple: #BF5AF2;
+  --purple-text: #DA8FFF;
+  --purple-soft: rgba(191, 90, 242, 0.22);
+
+  --teal: #64D2FF;
+  --teal-text: #70D7FF;
+  --teal-soft: rgba(100, 210, 255, 0.18);
+
+  --border-hairline: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.60);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+
+  --switch-off: rgba(120, 120, 128, 0.36);
+  --switch-knob: #FFFFFF;
+  --segmented-bg: rgba(118, 118, 128, 0.26);
+  --segmented-thumb: #3A3A3C;
+  --backdrop-scrim: rgba(0, 0, 0, 0.62);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.22);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.36);
+
+  --yaml-key: #79C0FF;
+  --yaml-dash: #8E8E93;
+  --yaml-string: #7EE787;
+  --yaml-number: #FFB86C;
+  --yaml-bool: #D2A8FF;
+  --yaml-comment: #8E8E93;
+  --yaml-url: #58A6FF;
+}

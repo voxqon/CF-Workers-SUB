@@ -1,0 +1,511 @@
+<div class="app-shell">
+  <div class="sidebar-backdrop" id="sidebarBackdrop" onclick="toggleSidebarDrawer(false)"></div>
+
+  <!-- Desktop / Tablet Sidebar -->
+  <aside class="app-sidebar glass-surface" id="appSidebar" aria-label="主导航">
+    <div class="brand-group">
+      <div class="brand-icon" data-icon="brand" data-icon-size="18"></div>
+      <div class="brand-meta">
+        <div class="brand-title">{{APP_NAME}}</div>
+        <div class="brand-sub">Mihomo Hub</div>
+      </div>
+    </div>
+
+    <nav class="sidebar-nav">
+      <div class="sidebar-section-label">工作区</div>
+      <a href="#overview" class="nav-tab" data-page="overview" onclick="toggleSidebarDrawer(false)">
+        <span data-icon="overview" data-icon-size="17"></span>
+        <span>仪表盘</span>
+      </a>
+      <a href="#sources" class="nav-tab" data-page="sources" onclick="toggleSidebarDrawer(false)">
+        <span data-icon="sources" data-icon-size="17"></span>
+        <span>来源库</span>
+        <span class="nav-count" id="navSourceCount">0</span>
+      </a>
+      <a href="#strategy" class="nav-tab" data-page="strategy" onclick="toggleSidebarDrawer(false)">
+        <span data-icon="strategy" data-icon-size="17"></span>
+        <span>生成策略</span>
+      </a>
+      <a href="#rules" class="nav-tab" data-page="rules" onclick="toggleSidebarDrawer(false)">
+        <span data-icon="rules" data-icon-size="17"></span>
+        <span>规则管理</span>
+        <span class="nav-count" id="navRuleCount">0</span>
+      </a>
+      <a href="#output" class="nav-tab" data-page="output" onclick="toggleSidebarDrawer(false)">
+        <span data-icon="output" data-icon-size="17"></span>
+        <span>实时配置</span>
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="env-pills">
+        <span class="pill {{KV_BADGE_CLASS}}">
+          <span class="{{KV_STATUS_DOT}}"></span>
+          <span>{{KV_BADGE_TEXT}}</span>
+        </span>
+        <span class="pill {{ROLE_BADGE_CLASS}}">{{ROLE_BADGE_TEXT}}</span>
+      </div>
+
+      <div class="theme-picker-card">
+        <div class="theme-picker-head">
+          <span>外观主题</span>
+          <span id="themeStatusLabel">跟随系统</span>
+        </div>
+        <div class="segmented-control" data-seg-count="3" data-theme-segmented role="radiogroup" aria-label="外观模式选择">
+          <span class="segmented-thumb" aria-hidden="true"></span>
+          <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-theme-option="light" onclick="setThemeMode('light')">
+            <span data-icon="sun" data-icon-size="13"></span>
+            <span>浅色</span>
+          </button>
+          <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-theme-option="dark" onclick="setThemeMode('dark')">
+            <span data-icon="moon" data-icon-size="13"></span>
+            <span>深色</span>
+          </button>
+          <button type="button" class="segmented-btn" role="radio" aria-checked="true" data-theme-option="system" onclick="setThemeMode('system')">
+            <span data-icon="monitor" data-icon-size="13"></span>
+            <span>系统</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <div class="app-main">
+    <header class="app-toolbar glass-surface">
+      <div class="toolbar-left">
+        <button type="button" class="btn btn-ghost btn-icon toolbar-menu-btn" aria-label="打开导航菜单" onclick="toggleSidebarDrawer()">
+          <span data-icon="menu" data-icon-size="18"></span>
+        </button>
+        <div class="brand-icon mobile-brand-dot" style="width:30px;height:30px;border-radius:8px;" data-icon="brand" data-icon-size="15"></div>
+        <div class="toolbar-title-wrap">
+          <div class="toolbar-title" id="pageHeaderTitle">仪表盘</div>
+          <div class="toolbar-sub" id="pageHeaderSub">{{APP_NAME}} · {{ROLE_BADGE_TEXT}}</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="mobile-theme-wrap">
+          <button type="button" class="btn btn-ghost btn-icon mobile-theme-btn" id="mobileThemeBtn" aria-label="外观设置" aria-expanded="false" aria-haspopup="menu" onclick="toggleMobileThemeMenu(event)">
+            <span data-icon="monitor" data-icon-size="18"></span>
+          </button>
+          <div class="theme-popover" id="mobileThemeMenu" role="menu" aria-label="选择外观模式" hidden>
+            <div class="theme-popover-meta">
+              <span class="pill {{KV_BADGE_CLASS}}"><span class="{{KV_STATUS_DOT}}"></span><span>{{KV_BADGE_TEXT}}</span></span>
+              <span class="pill {{ROLE_BADGE_CLASS}}">{{ROLE_BADGE_TEXT}}</span>
+            </div>
+            <button type="button" class="theme-popover-item" role="menuitemradio" aria-checked="false" data-theme-option="light" onclick="setThemeMode('light');toggleMobileThemeMenu(false)">
+              <span data-icon="sun" data-icon-size="15"></span>
+              <span>浅色模式</span>
+              <span class="theme-popover-check" data-icon="check" data-icon-size="14"></span>
+            </button>
+            <button type="button" class="theme-popover-item" role="menuitemradio" aria-checked="false" data-theme-option="dark" onclick="setThemeMode('dark');toggleMobileThemeMenu(false)">
+              <span data-icon="moon" data-icon-size="15"></span>
+              <span>深色模式</span>
+              <span class="theme-popover-check" data-icon="check" data-icon-size="14"></span>
+            </button>
+            <button type="button" class="theme-popover-item" role="menuitemradio" aria-checked="true" data-theme-option="system" onclick="setThemeMode('system');toggleMobileThemeMenu(false)">
+              <span data-icon="monitor" data-icon-size="15"></span>
+              <span>跟随系统</span>
+              <span class="theme-popover-check" data-icon="check" data-icon-size="14"></span>
+            </button>
+          </div>
+        </div>
+        <div class="save-pill" id="saveState" aria-live="polite">
+          <span class="save-dot"></span>
+          <span>已同步</span>
+        </div>
+        <button type="button" class="btn btn-verge btn-sm" onclick="importClashVerge(primaryURL)" data-tooltip="唤起 Clash Verge 一键导入配置">
+          <span data-icon="bolt" data-icon-size="14"></span>
+          <span>导入 Verge</span>
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" id="saveButton" onclick="saveWorkspace()" {{SAVE_DISABLED}}>
+          <span data-icon="save" data-icon-size="14"></span>
+          <span>{{SAVE_LABEL}}</span>
+          <kbd class="kbd-hint">⌘S</kbd>
+        </button>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="config-error" id="configErrorBanner" role="alert" {{CONFIG_ERROR_HIDDEN}}>{{CONFIG_ERROR_TEXT}}</div>
+      {{PAGES_CONTENT}}
+    </main>
+  </div>
+
+  <!-- Mobile Bottom Tab Bar -->
+  <nav class="bottom-tabbar glass-surface" aria-label="移动端底部导航">
+    <a href="#overview" class="nav-tab" data-page="overview">
+      <span data-icon="overview" data-icon-size="19"></span>
+      <span>仪表盘</span>
+    </a>
+    <a href="#sources" class="nav-tab" data-page="sources">
+      <span data-icon="sources" data-icon-size="19"></span>
+      <span>来源库</span>
+      <span class="nav-count" id="mobileSourceCount">0</span>
+    </a>
+    <a href="#strategy" class="nav-tab" data-page="strategy">
+      <span data-icon="strategy" data-icon-size="19"></span>
+      <span>策略</span>
+    </a>
+    <a href="#rules" class="nav-tab" data-page="rules">
+      <span data-icon="rules" data-icon-size="19"></span>
+      <span>规则</span>
+      <span class="nav-count" id="mobileRuleCount">0</span>
+    </a>
+    <a href="#output" class="nav-tab" data-page="output">
+      <span data-icon="output" data-icon-size="19"></span>
+      <span>配置</span>
+    </a>
+  </nav>
+</div>
+
+<!-- Hidden Backing Storage for LINK.txt -->
+<textarea id="sourceEditor" hidden></textarea>
+
+<!-- MODAL 1: 智能快速导入 -->
+<div class="modal-overlay" id="smartImportModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(640px,100%);">
+    <div class="modal-head">
+      <h3>智能快速导入</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="closeModal()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:13px;color:var(--text-secondary);margin-bottom:12px;">
+        自动识别混合文本，支持订阅链接、协议节点、JSON 及 Clash / Mihomo 的 proxies / 完整 YAML 配置：
+      </p>
+      <textarea class="smart-import-area mono" id="smartImportInput" placeholder="支持混合粘贴或直接粘贴完整 YAML 配置：
+https://example.com/api/v1/client/subscribe?token=...#我的机场
+vless://...#新加坡节点
+{ &quot;name&quot;: &quot;JSONNode&quot;, &quot;type&quot;: &quot;ss&quot;, ... }
+
+proxies:
+  - name: 香港节点
+    type: ss
+    server: 1.2.3.4
+    port: 443
+    cipher: aes-128-gcm
+    password: example" oninput="updateImportStats()"></textarea>
+      <div class="stats-banner" id="importStatsBanner">
+        <span data-icon="info" data-icon-size="15"></span>
+        <span id="importStatsText">等待输入内容…</span>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-primary" onclick="submitSmartImport()">
+        <span>立即导入所有来源</span>
+        <kbd class="kbd-hint">Ctrl+Enter</kbd>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 2: 单条订阅 -->
+<div class="modal-overlay" id="singleSubModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(480px,100%);">
+    <div class="modal-head">
+      <h3>添加单条远程订阅</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="closeModal()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body" style="display:grid;gap:14px;">
+      <div class="form-field">
+        <label for="singleSubURL">订阅地址 (URL)</label>
+        <input type="url" id="singleSubURL" placeholder="https://example.com/subscribe?token=...">
+      </div>
+      <div class="form-field">
+        <label for="singleSubName">备注名称 (可选)</label>
+        <input type="text" id="singleSubName" maxlength="48" placeholder="例如：主力机场">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-primary" onclick="submitSingleSub()">保存订阅</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 3: 单条编辑 -->
+<div class="modal-overlay" id="editModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(560px,100%);">
+    <div class="modal-head">
+      <h3 id="editModalTitle">编辑来源</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="closeModal()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-field">
+        <label for="editModalInput">完整链接 / 节点配置文本</label>
+        <textarea class="smart-import-area mono" id="editModalInput" style="height:130px;"></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-primary" onclick="submitEdit()">保存修改</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 4: 原始纯文本 (LINK.txt) -->
+<div class="modal-overlay" id="rawModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(740px,100%);">
+    <div class="modal-head">
+      <h3>编辑原始 LINK.txt</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="closeModal()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:10px;">
+        每行一条记录；应用后将立即同步至来源列表。
+      </p>
+      <textarea class="smart-import-area mono" id="rawModalText" style="height:340px;"></textarea>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-primary" onclick="applyRawEditor()">应用并更新</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 5: 二维码 (纯本地 SVG 生成) -->
+<div class="modal-overlay" id="qrModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(380px,100%);">
+    <div class="modal-head">
+      <h3>手机扫码导入</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="closeModal()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body qr-container">
+      <div class="qr-frame" id="qrContainer"></div>
+      <p style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">
+        本地离线生成二维码（不向第三方服务器上传 Token）。请使用 Clash、Shadowrocket 等支持扫码添加订阅的客户端扫描。
+      </p>
+      <div class="qr-url-preview mono" id="qrUrlPreview"></div>
+      <button type="button" class="btn btn-primary" style="width:100%;" onclick="copyText(activeQRURL, this)">复制订阅链接</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 6: 规则创建/编辑抽屉 -->
+<div class="modal-overlay modal-drawer-wrap" id="ruleEditorModal" role="dialog" aria-modal="true" aria-labelledby="ruleDrawerTitle" onclick="if(event.target===this)attemptCloseRuleDrawer()">
+  <div class="modal-window">
+    <div class="modal-head">
+      <h3 id="ruleDrawerTitle">新建分流规则</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="attemptCloseRuleDrawer()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div id="ruleDrawerDirtyGuard" class="rule-notice-bar warn" role="alert" style="margin:12px 16px 0;" hidden>
+      <span>当前规则有未保存修改，确定放弃吗？</span>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="el('ruleDrawerDirtyGuard').hidden=true">继续编辑</button>
+        <button type="button" class="btn btn-danger btn-sm" onclick="forceCloseRuleDrawer()">放弃修改</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="saveRuleDrawer(false)">保存并关闭</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div id="rulePresetStrip" class="preset-strip">
+        <span style="font-size:12px;color:var(--text-secondary);">常用模板：</span>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('DOMAIN-SUFFIX','example.com','Proxy')">域名后缀走代理</button>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('DOMAIN-SUFFIX','cn','DIRECT')">国内后缀直连</button>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('DOMAIN-KEYWORD','ad','REJECT')">关键字拦截</button>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('IP-CIDR','192.168.0.0/16','DIRECT',true)">局域网直连</button>
+        <button type="button" class="preset-btn" onclick="applyRulePreset('RULE-SET','','DIRECT',true)">规则集</button>
+      </div>
+
+      <div class="drawer-grid">
+        <div class="form-field">
+          <label for="rdType">规则类型 *</label>
+          <select id="rdType" onchange="onRuleDrawerTypeChange()"></select>
+          <small id="rdTypeHint"></small>
+        </div>
+        <div class="form-field">
+          <label for="rdTarget">目标动作 / 策略 *</label>
+          <input type="text" id="rdTarget" data-choices="rulePolicyOptions" autocomplete="off" placeholder="选择代理组或动作 (如 DIRECT)" oninput="onRuleDrawerFieldChange()">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:2px;" id="rdQuickTargets"></div>
+        </div>
+      </div>
+
+      <div class="form-field" id="rdValueWrap" style="margin-top:14px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label for="rdValue" id="rdValueLabel">匹配内容 *</label>
+          <button type="button" class="preset-btn" id="rdNewProvider" hidden onclick="openNewProvider()">＋ 新建规则集</button>
+        </div>
+        <input type="text" id="rdValue" autocomplete="off" placeholder="example.com" oninput="onRuleDrawerFieldChange()">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;" id="rdValueHints"></div>
+      </div>
+
+      <div class="drawer-grid" style="margin-top:14px;">
+        <div class="form-field">
+          <label for="rdNote">规则备注 / 说明（可选）</label>
+          <input type="text" id="rdNote" maxlength="120" placeholder="例如：流媒体分流 / 公司内网" oninput="onRuleDrawerFieldChange()">
+        </div>
+        <div class="form-field" id="rdPositionWrap">
+          <label for="rdPosition">插入位置</label>
+          <select id="rdPosition" onchange="onRuleDrawerFieldChange()">
+            <option value="before-match">MATCH 规则之前（推荐）</option>
+            <option value="top">列表顶部（最高优先级 #1）</option>
+            <option value="bottom">列表末尾</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="settings-group" style="margin-top:16px;">
+        <label class="settings-row" style="min-height:46px;padding:10px 14px;cursor:pointer;">
+          <span class="settings-row-title" style="font-size:13px;">立即启用此规则</span>
+          <span class="ios-switch ios-switch-sm">
+            <input type="checkbox" id="rdEnabled" checked onchange="onRuleDrawerFieldChange()">
+            <span class="ios-switch-track"></span>
+          </span>
+        </label>
+        <label class="settings-row" id="rdNoResolveWrap" style="min-height:46px;padding:10px 14px;cursor:pointer;">
+          <span class="settings-row-info">
+            <span class="settings-row-title" style="font-size:13px;">no-resolve</span>
+            <span class="settings-row-sub">跳过 DNS 解析直接匹配目标 IP</span>
+          </span>
+          <span class="ios-switch ios-switch-sm">
+            <input type="checkbox" id="rdNoResolve" onchange="onRuleDrawerFieldChange()">
+            <span class="ios-switch-track"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="form-field" style="margin-top:16px;">
+        <label>适用客户端</label>
+        <div class="client-check-group">
+          <label class="client-check-card">
+            <input type="checkbox" id="rdClientMihomo" checked onchange="onRuleDrawerFieldChange()">
+            <div>
+              <b>Mihomo / Clash Verge</b>
+              <small>支持全部规则、GEOSITE、DOMAIN-REGEX、REJECT-DROP、PASS 与 mrs</small>
+            </div>
+          </label>
+          <label class="client-check-card">
+            <input type="checkbox" id="rdClientClash" checked onchange="onRuleDrawerFieldChange()">
+            <div>
+              <b>Clash Classic / Premium</b>
+              <small>仅支持标准规则；不支持 GEOSITE / 正则 / REJECT-DROP / mrs</small>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div id="rdCompatBox" class="rule-notice-bar warn" style="margin-top:12px;" hidden></div>
+      <div id="rdValidationBox" class="rule-notice-bar error" style="margin-top:10px;" hidden></div>
+
+      <div class="form-field" style="margin-top:14px;">
+        <label>将生成的 YAML 预览</label>
+        <div class="yaml-preview-line mono" id="rdYamlPreview"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" onclick="attemptCloseRuleDrawer()">取消</button>
+      <button type="button" class="btn btn-secondary" id="rdSaveAndNextBtn" onclick="saveRuleDrawer(true)">保存并继续添加</button>
+      <button type="button" class="btn btn-primary" onclick="saveRuleDrawer(false)">
+        <span>保存规则</span>
+        <kbd class="kbd-hint">Ctrl+Enter</kbd>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 7: 新建 Rule Provider Dialog -->
+<dialog class="modal-window" id="newProviderDialog" aria-labelledby="newProviderTitle">
+  <form id="newProviderForm" onsubmit="event.preventDefault();createRuleProvider()">
+    <div class="modal-head">
+      <h3 id="newProviderTitle">新建规则集</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="el('newProviderDialog').close()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body" style="display:grid;gap:12px;">
+      <div class="form-field">
+        <label for="rpName">规则集名称 *</label>
+        <input id="rpName" required autocomplete="off" placeholder="例如 ads">
+      </div>
+      <div class="form-field">
+        <label for="rpUrl">规则集地址 *</label>
+        <input id="rpUrl" type="url" required placeholder="https://example.com/ads.yaml">
+      </div>
+      <div class="form-field">
+        <label for="rpBehavior">行为</label>
+        <select id="rpBehavior"><option>classical</option><option>domain</option><option>ipcidr</option></select>
+      </div>
+      <div class="form-field">
+        <label for="rpFormat">格式</label>
+        <select id="rpFormat"><option>yaml</option><option>text</option><option value="mrs">mrs（仅 Mihomo）</option></select>
+      </div>
+      <div id="rpError" class="rule-notice-bar error" role="alert" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" onclick="el('newProviderDialog').close()">取消</button>
+      <button type="submit" class="btn btn-primary">创建并选用</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- MODAL 8: 移动到指定行 -->
+<div class="modal-overlay" id="jumpRowModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(420px,100%);">
+    <div class="modal-head">
+      <h3 id="jumpRowTitle">调整规则全局优先级</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="closeModal()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-field">
+        <label for="jumpRowInput" id="jumpRowLabel">目标全局位置 (1–N)</label>
+        <input type="number" id="jumpRowInput" min="1" step="1" onkeydown="if(event.key==='Enter'){event.preventDefault();submitJumpRow();}">
+        <small>Clash 按自上而下顺序匹配规则，第 1 行优先级最高，MATCH 应保持在最后。</small>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="el('jumpRowInput').value=1">置顶 (#1)</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="setJumpBeforeMatch()">移至 MATCH 前</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-primary" onclick="submitJumpRow()">确认移动</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 9: 客户端支持矩阵说明 -->
+<div class="modal-overlay" id="clientSupportModal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal()">
+  <div class="modal-window" style="width:min(600px,100%);">
+    <div class="modal-head">
+      <h3>多客户端支持与兼容说明</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="closeModal()"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body" style="display:grid;gap:12px;">
+      <div class="rule-notice-bar info">
+        <div>
+          <b style="display:block;margin-bottom:4px;">1. 已原生适配的客户端内核</b>
+          <div>• <b>Mihomo / Clash Verge（默认主力）</b>：支持全部规则类型、<code>GEOSITE</code>、<code>DOMAIN-REGEX</code>、<code>PROCESS-PATH</code>、<code>IP-ASN</code>、<code>REJECT-DROP</code>、<code>PASS</code> 与 <code>mrs</code> 规则集。</div>
+          <div style="margin-top:4px;">• <b>Clash Classic / Premium（兼容输出）</b>：可通过订阅参数 <code>?client=clash</code> 或在「实时配置」切换客户端预览获取。系统会提前拦截或标注不兼容项，不会静默丢弃。</div>
+        </div>
+      </div>
+      <div class="rule-notice-bar warn">
+        <div>
+          <b style="display:block;margin-bottom:4px;">2. 暂未提供原生配置生成的客户端</b>
+          <div>当前仅实现 Clash / Mihomo YAML 构建逻辑（<code>buildClashConfig</code>），尚未包含 Surge、Loon、Quantumult X、Shadowrocket (.conf)、sing-box (JSON)、Stash 的专属格式生成器。</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-primary" onclick="closeModal()">我知道了</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL 10: Apple 确认提示弹窗 (替代原生 window.confirm) -->
+<div class="modal-overlay" id="confirmModal" role="alertdialog" aria-modal="true" onclick="if(event.target===this)resolveConfirmModal(false)">
+  <div class="modal-window" style="width:min(380px,100%);">
+    <div class="modal-head">
+      <h3 id="confirmModalTitle">确认操作</h3>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="关闭" onclick="resolveConfirmModal(false)"><span data-icon="x" data-icon-size="16"></span></button>
+    </div>
+    <div class="modal-body">
+      <p id="confirmModalMessage" style="font-size:14px;color:var(--text-secondary);line-height:1.55;"></p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" id="confirmModalCancel" onclick="resolveConfirmModal(false)">取消</button>
+      <button type="button" class="btn btn-danger-solid" id="confirmModalOk" onclick="resolveConfirmModal(true)">确认</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-notice" id="toast" role="status" aria-live="polite"></div>
+<div id="choiceMenu" class="choice-menu" role="listbox" hidden></div>

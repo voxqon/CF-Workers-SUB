@@ -162,6 +162,139 @@ test('complete import preserves every group, choice order, source scope, and rul
 	assert.match(output, /nameserver: \[https:\/\/dns\.example\/dns-query\]/);
 });
 
+test('provider names with spaces and Chinese characters survive import, save and download', async () => {
+	const env = createEnv();
+	const { panel } = await loadPanel(env);
+	const config = `proxy-providers:
+  "线路 A": {type: http, url: https://a.example/sub, interval: 3600}
+  "线路 B": {type: http, url: https://b.example/sub, interval: 3600}
+proxy-groups:
+  - {name: Manual, type: select, use: ["线路 B", "线路 A"]}
+  - {name: Other, type: select, use: ["线路 A"]}
+rules:
+  - MATCH,Manual`;
+	await panel.importFullConfig(config);
+	await panel.saveWorkspace(true);
+	const reloaded = await loadPanel(env);
+	await reloaded.panel.refreshPreview(true);
+	const output = await (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	assert.equal(reloaded.document.getElementById('previewEditor').value, output);
+	for (const section of ['proxy-groups', 'proxy-providers']) {
+		assert.deepEqual(plain(api.parsedYAMLSection(output, section)), plain(api.parsedYAMLSection(config, section)));
+	}
+});
+
+test('providers sharing a URL retain their individual filters and group membership', async () => {
+	const env = createEnv();
+	const { panel, client } = await loadPanel(env);
+	const config = `proxy-providers:
+  east: {type: http, url: https://same.example/sub, filter: East, interval: 3600}
+  west: {type: http, url: https://same.example/sub, filter: West, interval: 3600}
+proxy-groups:
+  - {name: First, type: select, use: [east]}
+  - {name: Second, type: select, use: [west]}
+rules:
+  - MATCH,First`;
+	await panel.importFullConfig(config);
+	await panel.saveWorkspace(true);
+	const download = async () => (await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env)).text();
+	const output = await download();
+	for (const section of ['proxy-groups', 'proxy-providers']) {
+		assert.deepEqual(plain(api.parsedYAMLSection(output, section)), plain(api.parsedYAMLSection(config, section)));
+	}
+	vm.runInContext('toggleGroupSource(0, 1, true); removeSource(0)', client);
+	await panel.saveWorkspace(true);
+	const groups = api.parsedYAMLSection(await download(), 'proxy-groups');
+	assert.deepEqual(plain(groups.map(group => group.use)), [['west'], ['west']]);
+});
+
+test('legacy URL-only exclusions and order survive reload, label edits and save', async () => {
+	const env = createEnv();
+	env.data.set('LINK.txt', 'https://a.example/sub#A\nhttps://b.example/sub#B');
+	env.data.set('CONFIG.json', JSON.stringify({
+		groups: [
+			{ name: 'Proxy', excluded: ['sub-1f71cc61'] },
+			{ name: 'Sorted', providerOrder: ['sub-30eec5e0', 'sub-1f71cc61'] }
+		]
+	}));
+	const loadGroups = async () => {
+		const response = await api.worker.fetch(new Request('https://worker.example/sub?token=guest'), env);
+		return plain(api.parsedYAMLSection(await response.text(), 'proxy-groups').map(g => g.use));
+	};
+	assert.deepEqual(await loadGroups(), [['B'], ['B', 'A']]);
+	const { panel, client } = await loadPanel(env);
+	vm.runInContext("openEditModal(0); el('editModalInput').value = 'https://a.example/sub#New'; submitEdit()", client);
+	await panel.saveWorkspace(true);
+	assert.deepEqual(await loadGroups(), [['B'], ['B', 'New']]);
+});
+
+test('source selection follows rows after removal and resets on raw replacement', async () => {
+	const { client, document } = await loadPanel(createEnv());
+	const run = code => vm.runInContext(code, client);
+	document.getElementById('rawModalText').value = 'https://a.example\nhttps://b.example\nhttps://c.example';
+	run('applyRawEditor(); toggleSelectSource(1, true); removeSource(0)');
+	const pending = run('batchDeleteSelected()');
+	run('resolveConfirmModal(true)');
+	await pending;
+	assert.deepEqual(plain(run('lines()')), ['https://c.example']);
+	run('toggleSelectAll(true)');
+	assert.equal(document.getElementById('selectAllCheckbox').checked, true);
+	document.getElementById('rawModalText').value = 'https://new.example';
+	run('applyRawEditor()');
+	assert.equal(run('selectedIndices.size'), 0);
+	assert.equal(document.getElementById('selectAllCheckbox').checked, false);
+});
+
+test('pending source deletion cannot apply to a changed selection', async () => {
+	const { client, document } = await loadPanel(createEnv());
+	const run = code => vm.runInContext(code, client);
+	document.getElementById('rawModalText').value = 'https://a.example\nhttps://b.example';
+	run('applyRawEditor(); toggleSelectSource(0, true)');
+	const pending = run('batchDeleteSelected()');
+	run('toggleSelectSource(1, true); resolveConfirmModal(true)');
+	await pending;
+	assert.equal(run('lines().length'), 2);
+});
+
+test('overview counts stay accurate when viewing rule providers', async () => {
+	const { client, document, panel } = await loadPanel(createEnv());
+	await panel.importFullConfig(fixture);
+	vm.runInContext("changeTab('provider')", client);
+	assert.equal(document.getElementById('overviewRulesState').textContent, '5 条启用 · 0 条禁用');
+});
+
+test('smart import reads commented proxies headers and unindented YAML lists', async () => {
+	const { panel } = await loadPanel(createEnv());
+	const node = { name: 'A', type: 'trojan', server: 'a.example', port: 443, password: 'example' };
+	for (const indent of ['', '  ']) {
+		const analysis = panel.analyzeSmartImport(`proxies: # local nodes\n${indent}- ${JSON.stringify(node)}\nrules: []`);
+		assert.equal(analysis.error, '');
+		assert.deepEqual(plain(analysis.items), [JSON.stringify(node)]);
+	}
+});
+
+test('malformed sources fail before replacing a working configuration', async () => {
+	const env = createEnv();
+	const workspace = plain(api.workspaceFromConfig(fixture));
+	assert.equal((await post(env, { type: 'workspace', ...workspace })).status, 200);
+	const saved = new Map(env.data);
+	for (const content of ['vmess://broken', 'vless://', 'https://', 'https://bad host/sub', '[null]', 'ss://bad@node.example:443']) {
+		const response = await post(env, { type: 'workspace', ...workspace, content });
+		assert.equal(response.status, 400, content);
+		assert.deepEqual(env.data, saved);
+	}
+});
+
+test('encoded and plain SS credentials yield the same cipher and password', () => {
+	const encoded = Buffer.from('aes-128-gcm:example:pass').toString('base64url');
+	for (const auth of [encoded, 'aes-128-gcm:example%3Apass']) {
+		const output = api.buildClashConfig(`ss://${auth}@node.example:8388#A`);
+		const [node] = api.parsedYAMLSection(output, 'proxies');
+		assert.equal(node.cipher, 'aes-128-gcm');
+		assert.equal(node.password, 'example:pass');
+	}
+});
+
 test('normalization is stable for more than 24 groups and an explicit zero tolerance', () => {
 	const preferences = api.workspaceFromConfig(fixture).preferences;
 	assert.deepEqual(plain(api.normalizePreferences(preferences)), plain(preferences));
@@ -454,6 +587,32 @@ test('concurrent saves serialize changes and stale previews cannot overwrite sub
 	assert.deepEqual(starts, ['workspace','preview','workspace']);
 	assert.match(JSON.parse(env.data.get('CONFIG.json')).rules,/example.com,Manual/);
 	assert.equal(document.getElementById('previewEditor').value,'');
+});
+
+test('rule drawer creates and selects a provider without losing the rule draft', async () => {
+	const { client, panel } = await loadPanel(createEnv());
+	await panel.importFullConfig(fixture);
+	const run = code => vm.runInContext(code, client);
+	run(`changeTab('rule'); openRuleDrawer(-1);
+		el('newProviderForm').reset = () => {};
+		el('newProviderDialog').showModal = function(){ this.open = true };
+		el('newProviderDialog').close = function(){ this.open = false };`);
+	assert.equal(run(`el('rdNewProvider').hidden`), true);
+	run(`applyRulePreset('RULE-SET', 'custom', 'Manual'); el('rdNote').value = 'keep'; openNewProvider()`);
+	assert.equal(run(`el('rdNewProvider').hidden`), false);
+	assert.equal(run(`el('rpName').value`), 'custom');
+	run(`el('rpName').value = 'china'; el('rpUrl').value = 'https://example.org/custom.yaml';
+		el('rpBehavior').value = 'domain'; el('rpFormat').value = 'yaml'; createRuleProvider()`);
+	assert.match(run(`el('rpError').textContent`), /已存在/);
+	assert.equal(run(`el('newProviderDialog').open`), true);
+	run(`el('rpName').value = 'custom-list'; createRuleProvider()`);
+	assert.equal(run(`el('newProviderDialog').open`), false);
+	assert.equal(run(`el('rdValue').value`), 'custom-list');
+	assert.equal(run(`el('rdNote').value`), 'keep');
+	assert.match(run(`el('ruleProviderOptions').innerHTML`), /custom-list/);
+	assert.equal(run(`parseRuleProvidersClient(ruleProvidersEditor.value).find(r => r.name === 'custom-list').fields.behavior`), 'domain');
+	run(`saveRuleDrawer(false)`);
+	assert.match(run(`rulesEditor.value`), /RULE-SET,custom-list,Manual/);
 });
 
 test('rule drawer supports creation, editing, duplication, format validation, and dirty close guard', async () => {

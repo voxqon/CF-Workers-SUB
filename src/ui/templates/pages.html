@@ -1,0 +1,568 @@
+<!-- PAGE 1: 仪表盘 OVERVIEW -->
+<section class="view-page" data-page="overview">
+  <div class="settings-section hero-sub-card">
+    <div class="settings-section-label">
+      <span>订阅分发与快速导入</span>
+      <span class="pill pill-accent">即时生成 · 零旧缓存</span>
+    </div>
+    <div class="sub-endpoint-group">
+      <div class="sub-endpoint-item">
+        <div class="sub-box-head">
+          <span class="sub-box-label">
+            <span data-icon="link" data-icon-size="15"></span>
+            <span>主订阅地址 (推荐)</span>
+          </span>
+          <span class="sub-box-hint">具有当前凭据完整权限</span>
+        </div>
+        <div class="sub-url-row">
+          <textarea class="sub-url-input mono" id="primaryURLInput" readonly rows="2" aria-label="主订阅地址" onclick="this.select()">{{PRIMARY_URL}}</textarea>
+          <div class="sub-url-actions">
+            <button type="button" class="btn btn-primary btn-sm" onclick="copyText(primaryURL, this)">
+              <span data-icon="copy" data-icon-size="14"></span>
+              <span>复制</span>
+            </button>
+          </div>
+        </div>
+        <div class="sub-quick-actions">
+          <button type="button" class="btn btn-tinted btn-sm" onclick="importClashVerge(primaryURL)">
+            <span data-icon="bolt" data-icon-size="14"></span>
+            <span>一键导入 Clash Verge / Mihomo</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openQRModal(primaryURL)">
+            <span data-icon="qr" data-icon-size="14"></span>
+            <span>手机扫码导入</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="downloadYAML()">
+            <span data-icon="download" data-icon-size="14"></span>
+            <span>下载配置文件 (.yaml)</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sub-endpoint-item">
+        <div class="sub-box-head">
+          <span class="sub-box-label">
+            <span data-icon="lock" data-icon-size="15"></span>
+            <span>访客只读订阅 (分享给他人)</span>
+          </span>
+          <span class="sub-box-hint">仅限拉取配置，无管理权限</span>
+        </div>
+        <div class="sub-url-row">
+          <textarea class="sub-url-input mono" id="guestURLInput" readonly rows="2" aria-label="访客只读订阅地址" onclick="this.select()">{{GUEST_URL}}</textarea>
+          <div class="sub-url-actions">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(guestURL, this)">复制</button>
+            <button type="button" class="btn btn-tinted btn-sm" onclick="importClashVerge(guestURL)">导入 Verge</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Metrics Grid -->
+  <div class="metrics-grid">
+    <button type="button" class="metric-card" onclick="go('sources')">
+      <div class="metric-info">
+        <h4>远程订阅源</h4>
+        <div class="metric-num" id="metricSubs">0</div>
+        <p id="metricSubState">已启用拉取</p>
+      </div>
+      <div class="metric-icon-wrap tone-accent" data-icon="rss" data-icon-size="19"></div>
+    </button>
+    <button type="button" class="metric-card" onclick="go('sources')">
+      <div class="metric-info">
+        <h4>独立节点记录</h4>
+        <div class="metric-num" id="metricNodes">0</div>
+        <p id="metricNodeState">已写入 proxies</p>
+      </div>
+      <div class="metric-icon-wrap tone-indigo" data-icon="globe" data-icon-size="19"></div>
+    </button>
+    <button type="button" class="metric-card" onclick="go('strategy')">
+      <div class="metric-info">
+        <h4>代理路由组</h4>
+        <div class="metric-num" id="metricGroups">2</div>
+        <p>策略组实时同步</p>
+      </div>
+      <div class="metric-icon-wrap tone-success" data-icon="brand" data-icon-size="19"></div>
+    </button>
+    <button type="button" class="metric-card" onclick="go('strategy')">
+      <div class="metric-info">
+        <h4>订阅刷新周期</h4>
+        <div class="metric-num" id="metricInterval">1h</div>
+        <p>Provider 自动刷新</p>
+      </div>
+      <div class="metric-icon-wrap tone-warning" data-icon="clock" data-icon-size="19"></div>
+    </button>
+  </div>
+
+  <!-- 2 Col: Quick Actions & Runtime Summary -->
+  <div class="grid-2">
+    <div class="apple-card">
+      <div class="apple-card-head">
+        <div>
+          <h3 class="apple-card-title">常用快速入口</h3>
+          <p class="apple-card-desc">一键直达核心配置模块</p>
+        </div>
+      </div>
+      <div class="quick-nav-list">
+        <button type="button" class="quick-nav-item" onclick="go('sources')">
+          <div class="quick-nav-icon tone-accent" data-icon="sources" data-icon-size="17"></div>
+          <div class="quick-nav-text">
+            <b>管理来源库</b>
+            <small>添加、批量导入、搜索或编辑远程订阅与节点</small>
+          </div>
+          <span class="quick-nav-arrow" data-icon="chevronRight" data-icon-size="16"></span>
+        </button>
+        <button type="button" class="quick-nav-item" onclick="go('strategy')">
+          <div class="quick-nav-icon tone-indigo" data-icon="strategy" data-icon-size="17"></div>
+          <div class="quick-nav-text">
+            <b>调整生成策略与代理组</b>
+            <small>配置代理组引用、健康检查与拉取间隔</small>
+          </div>
+          <span class="quick-nav-arrow" data-icon="chevronRight" data-icon-size="16"></span>
+        </button>
+        <button type="button" class="quick-nav-item" onclick="go('rules')">
+          <div class="quick-nav-icon tone-success" data-icon="rules" data-icon-size="17"></div>
+          <div class="quick-nav-text">
+            <b>管理分流规则与 Rule Provider</b>
+            <small>批量修改目标策略、排序优先级与多客户端兼容检查</small>
+          </div>
+          <span class="quick-nav-arrow" data-icon="chevronRight" data-icon-size="16"></span>
+        </button>
+        <button type="button" class="quick-nav-item" onclick="go('output');refreshPreview()">
+          <div class="quick-nav-icon tone-warning" data-icon="output" data-icon-size="17"></div>
+          <div class="quick-nav-text">
+            <b>检视实时 YAML 输出</b>
+            <small>预览 Mihomo / Clash Classic 最终生成结果</small>
+          </div>
+          <span class="quick-nav-arrow" data-icon="chevronRight" data-icon-size="16"></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="apple-card">
+      <div class="apple-card-head">
+        <div>
+          <h3 class="apple-card-title">配置摘要与客户端说明</h3>
+          <p class="apple-card-desc">基于当前工作区动态计算</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="openClientSupportModal()">兼容矩阵</button>
+      </div>
+      <div id="overviewSummaryList">
+        <div class="summary-kv-row">
+          <span class="summary-kv-label">默认输出内核</span>
+          <span class="summary-kv-val">Mihomo / Clash Verge</span>
+        </div>
+        <div class="summary-kv-row">
+          <span class="summary-kv-label">兼容输出参数</span>
+          <span class="summary-kv-val mono">?client=clash</span>
+        </div>
+        <div class="summary-kv-row">
+          <span class="summary-kv-label">Provider 健康检查</span>
+          <span class="summary-kv-val" id="overviewHealthState">已开启</span>
+        </div>
+        <div class="summary-kv-row">
+          <span class="summary-kv-label">分流规则状态</span>
+          <span class="summary-kv-val tabular" id="overviewRulesState">0 条启用</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- PAGE 2: 来源库 SOURCES -->
+<section class="view-page" data-page="sources">
+  <div class="page-action-bar">
+    <div>
+      <h2 style="font-size:18px;font-weight:700;letter-spacing:-0.01em;">来源管理库</h2>
+      <p style="font-size:12.5px;color:var(--text-secondary);">支持多行混合导入，兼容全部主流代理协议、JSON 节点与完整 Clash YAML</p>
+    </div>
+    <div class="page-action-btns">
+      <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('configFileInput').click()">
+        <span data-icon="upload" data-icon-size="14"></span>
+        <span>导入完整配置</span>
+      </button>
+      <input type="file" id="configFileInput" accept=".yaml,.yml" hidden onchange="importConfigFile(this)">
+      <button type="button" class="btn btn-secondary btn-sm" onclick="openSingleSubModal()">
+        <span data-icon="plus" data-icon-size="14"></span>
+        <span>单条订阅</span>
+      </button>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="openRawModal()" data-tooltip="直接编辑原始 LINK.txt">
+        <span data-icon="fileText" data-icon-size="14"></span>
+        <span>原始编辑</span>
+      </button>
+      <button type="button" class="btn btn-primary btn-sm" onclick="openSmartImportModal()">
+        <span data-icon="plus" data-icon-size="14"></span>
+        <span>智能快速导入</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="sources-toolbar">
+    <div class="filter-pills" id="filterPills">
+      <button type="button" class="filter-pill active" onclick="setProtocolFilter('all', this)">全部 (<span id="countAll">0</span>)</button>
+      <button type="button" class="filter-pill" onclick="setProtocolFilter('sub', this)">订阅 (<span id="countSub">0</span>)</button>
+      <button type="button" class="filter-pill" onclick="setProtocolFilter('vless', this)">VLESS (<span id="countVless">0</span>)</button>
+      <button type="button" class="filter-pill" onclick="setProtocolFilter('vmess', this)">VMess (<span id="countVmess">0</span>)</button>
+      <button type="button" class="filter-pill" onclick="setProtocolFilter('trojan', this)">Trojan (<span id="countTrojan">0</span>)</button>
+      <button type="button" class="filter-pill" onclick="setProtocolFilter('ss', this)">SS (<span id="countSS">0</span>)</button>
+      <button type="button" class="filter-pill" onclick="setProtocolFilter('hy', this)">Hy2/TUIC (<span id="countHy">0</span>)</button>
+      <button type="button" class="filter-pill" onclick="setProtocolFilter('json', this)">JSON (<span id="countJson">0</span>)</button>
+    </div>
+    <div class="search-wrap">
+      <span class="search-icon" data-icon="search" data-icon-size="15"></span>
+      <input id="sourceSearch" placeholder="搜索名称、地址、协议…" aria-label="搜索来源" oninput="renderSources()">
+      <button type="button" class="search-clear" id="sourceSearchClear" hidden aria-label="清除搜索" onclick="el('sourceSearch').value='';renderSources();">
+        <span data-icon="x" data-icon-size="13"></span>
+      </button>
+    </div>
+  </div>
+
+  <div class="batch-bar" id="batchBar">
+    <div class="batch-info">
+      <input type="checkbox" class="source-check" id="selectAllCheckbox" aria-label="全选当前筛选来源" onchange="toggleSelectAll(this.checked)">
+      <span>已选中 <strong id="batchSelectedCount" style="color:var(--accent)">0</strong> 项</span>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" class="btn btn-danger btn-sm" onclick="batchDeleteSelected()">批量删除选中项</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="clearBatchSelection()">取消选择</button>
+    </div>
+  </div>
+
+  <div class="source-list" id="sourceList"></div>
+</section>
+
+<!-- PAGE 3: 生成策略 STRATEGY -->
+<section class="view-page" data-page="strategy">
+  <!-- Section 1: Source Inclusion Toggles -->
+  <div class="settings-section">
+    <div class="settings-section-label"><span>来源装配开关</span></div>
+    <div class="settings-group">
+      <label class="settings-row toggle-row-card" id="subscriptionCard">
+        <div class="settings-row-info">
+          <div class="settings-row-title">
+            <span>使用远程订阅源</span>
+            <span class="source-tag tag-sub">proxy-providers</span>
+          </div>
+          <div class="settings-row-sub">将 HTTP(S) 订阅组装为 proxy-providers，由客户端后台定时拉取更新。</div>
+        </div>
+        <span class="ios-switch">
+          <input type="checkbox" id="useSubscriptions" onchange="strategyChanged(this)">
+          <span class="ios-switch-track"></span>
+        </span>
+      </label>
+
+      <label class="settings-row toggle-row-card" id="nodeCard">
+        <div class="settings-row-info">
+          <div class="settings-row-title">
+            <span>使用独立节点记录</span>
+            <span class="source-tag tag-vless">proxies</span>
+          </div>
+          <div class="settings-row-sub">将分享链接与 JSON 节点直接解析并写入配置 proxies 区块。</div>
+        </div>
+        <span class="ios-switch">
+          <input type="checkbox" id="useNodes" onchange="strategyChanged(this)">
+          <span class="ios-switch-track"></span>
+        </span>
+      </label>
+    </div>
+  </div>
+
+  <!-- Section 2: Timing & Health Check -->
+  <div class="settings-section">
+    <div class="settings-section-label"><span>刷新与健康检查</span></div>
+    <div class="settings-group">
+      <label class="settings-row" style="cursor:pointer;">
+        <div class="settings-row-info">
+          <div class="settings-row-title">开启 Provider 健康检查</div>
+          <div class="settings-row-sub">关闭后将不在 proxy-providers 中注入 health-check 测速块。</div>
+        </div>
+        <span class="ios-switch">
+          <input type="checkbox" id="healthCheck" onchange="markDirty()">
+          <span class="ios-switch-track"></span>
+        </span>
+      </label>
+      <div class="settings-row" style="display:block;">
+        <div class="fields-grid">
+          <div class="form-field">
+            <label for="providerInterval">订阅拉取刷新间隔 (秒)</label>
+            <input type="number" id="providerInterval" min="300" max="86400" step="300" oninput="markDirty()">
+            <small>推荐 3600 秒（1 小时），允许范围 300–86400</small>
+          </div>
+          <div class="form-field">
+            <label for="healthInterval">健康检查间隔 (秒)</label>
+            <input type="number" id="healthInterval" min="60" max="86400" step="60" oninput="markDirty()">
+            <small>用于自动测速代理组及各 proxy-providers</small>
+          </div>
+          <div class="form-field" style="grid-column:1/-1;">
+            <label for="healthURL">健康检查测速 URL</label>
+            <input type="url" id="healthURL" oninput="markDirty()">
+            <small>需返回 HTTP 204 状态码的高可用探测地址</small>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 3: Proxy Groups -->
+  <div class="apple-card" id="groupManagerCard" style="margin-bottom:24px;">
+    <div class="apple-card-head">
+      <div>
+        <h3 class="apple-card-title">
+          <span>代理组管理 (proxy-groups)</span>
+          <span class="pill pill-accent" id="groupManagerCount">0</span>
+        </h3>
+        <p class="apple-card-desc">管理策略分组、测速参数、组间引用及可用来源；更改自动同步至分流规则选项</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="go('rules')">管理分流规则</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="insertGroupDirect()">
+          <span data-icon="plus" data-icon-size="14"></span>
+          <span>新增代理组</span>
+        </button>
+      </div>
+    </div>
+    <div class="apple-card-body">
+      <div id="groupManagerRows" class="group-manager-list"></div>
+    </div>
+  </div>
+
+  <!-- Section 4: Advanced Template -->
+  <details class="apple-card disclosure-card">
+    <summary class="apple-card-head">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="disclosure-chevron" data-icon="chevronRight" data-icon-size="16"></span>
+        <div>
+          <h3 class="apple-card-title">高级：基础 YAML 模板 (clash-template.yaml)</h3>
+          <p class="apple-card-desc">代理组、规则与 Rule Provider 与界面编辑双向同步；修改 DNS / 端口 / TUN 等全局参数可在此调整</p>
+        </div>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="event.preventDefault();event.stopPropagation();resetTemplate()">恢复推荐默认值</button>
+    </summary>
+    <div style="padding:0;">
+      <textarea class="code-box mono" id="templateEditor" spellcheck="false" style="min-height:360px;border:0;border-top:1px solid var(--border-hairline);border-radius:0;"></textarea>
+    </div>
+  </details>
+</section>
+
+<!-- PAGE 4: 规则管理 RULES -->
+<section class="view-page" data-page="rules">
+  <section class="apple-card" id="policies">
+    <div class="rule-header-bar">
+      <div class="rule-tabs-left policy-tabs segmented-control" data-seg-count="2" id="policyTabsSeg">
+        <span class="segmented-thumb" aria-hidden="true"></span>
+        <button type="button" class="segmented-btn" id="ruleTab" onclick="changeTab('rule')">分流规则 <b id="ruleCount">0</b></button>
+        <button type="button" class="segmented-btn" id="providerTab" onclick="changeTab('provider')">Rule Provider <b id="providerCount">0</b></button>
+        <button type="button" id="groupTab" hidden onclick="changeTab('group')">代理组 <b id="groupCount">0</b></button>
+      </div>
+
+      <div class="rule-stats-bar" id="ruleStatsBar">
+        <span class="stat-pill" id="statRuleEnabled">已启用 <b>0</b></span>
+        <span class="stat-pill" id="statRuleDisabled">已禁用 <b>0</b></span>
+        <button type="button" class="stat-pill clickable" id="statRuleWarn" onclick="filterToIssues()" data-tooltip="点击筛选包含警告或错误的规则">异常 <b>0</b></button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="go('strategy')" data-tooltip="前往生成策略管理代理组">管理代理组</button>
+      </div>
+    </div>
+
+    <div class="rule-client-bar" id="clientCompatBar">
+      <div class="rule-client-bar-group">
+        <label for="clientTargetSelect" style="font-size:12.5px;font-weight:600;color:var(--text-secondary);">兼容检查视角</label>
+        <select id="clientTargetSelect" class="apple-select" style="height:32px;font-size:12.5px;" onchange="changeClientTarget(this.value)">
+          <option value="all">全部已支持 (Mihomo + Clash)</option>
+          <option value="mihomo">Mihomo / Clash Verge (主力全功能)</option>
+          <option value="clash">Clash Classic / Premium (兼容检查)</option>
+        </select>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="openClientSupportModal()">支持矩阵</button>
+      </div>
+      <div class="rule-client-bar-group">
+        <button type="button" class="btn btn-secondary btn-sm" id="ruleTesterToggle" onclick="toggleRuleTester()">
+          <span data-icon="target" data-icon-size="14"></span>
+          <span>命中检测</span>
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="jumpToMatchRule()" id="jumpMatchBtn" data-tooltip="定位到末尾兜底 MATCH 规则">跳至 MATCH</button>
+      </div>
+    </div>
+
+    <div id="clientCompatBanner" class="rule-notice-bar warn" style="margin-bottom:10px;" role="status" hidden></div>
+
+    <div id="ruleTesterBar" class="rule-tester-bar" hidden>
+      <input type="text" id="ruleTestInput" class="input" style="flex:1 1 240px;" placeholder="输入域名或 IPv4 测试规则自上而下命中（如 api.example.com 或 192.168.1.10）" onkeydown="if(event.key==='Enter'){event.preventDefault();runRuleMatchTest();}">
+      <button type="button" class="btn btn-primary btn-sm" onclick="runRuleMatchTest()">测试命中</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="clearRuleMatchTest()">清除高亮</button>
+      <div id="ruleTesterResult" class="rule-tester-result"></div>
+    </div>
+
+    <div class="policy-tools">
+      <input type="search" id="policyQuery" placeholder="搜索规则、备注、类型或策略 (/)" aria-label="搜索规则或配置" oninput="filterPolicies()">
+      <button type="button" class="btn btn-secondary btn-sm rule-filter-toggle-btn" id="ruleFilterToggleBtn" aria-expanded="false" onclick="toggleRuleFiltersMobile()">
+        <span data-icon="filter" data-icon-size="14"></span>
+        <span>筛选</span>
+        <span class="pill pill-accent" id="ruleFilterBadge" hidden>0</span>
+      </button>
+      <button type="button" class="btn btn-primary btn-sm" id="addPolicyBtn" onclick="openPrimaryAdd()">＋ 新增规则</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="pasteToggle" onclick="togglePasteBox()">粘贴导入</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="policyUndo" onclick="undoPolicy()">撤销</button>
+      <span id="policySummary"></span>
+      <select id="policyPageSize" class="apple-select" style="height:32px;font-size:12px;" aria-label="每页条数" onchange="changePageSize(this.value)">
+        <option value="40">40 条/页</option>
+        <option value="80">80 条/页</option>
+        <option value="150">150 条/页</option>
+        <option value="300">300 条/页</option>
+      </select>
+      <button type="button" class="btn btn-secondary btn-sm" id="policyPrev" onclick="shiftPage(-1)">上一页</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="policyNext" onclick="shiftPage(1)">下一页</button>
+    </div>
+
+    <div class="rule-filter-row" id="ruleFilterRow">
+      <select id="policyType" aria-label="规则类型或分类" onchange="filterPolicies()"></select>
+      <select id="ruleStatusFilter" aria-label="启用状态筛选" onchange="filterPolicies()">
+        <option value="">全部状态</option>
+        <option value="enabled">仅已启用</option>
+        <option value="disabled">仅已禁用</option>
+      </select>
+      <select id="ruleTargetFilter" aria-label="目标策略筛选" onchange="filterPolicies()">
+        <option value="">全部策略</option>
+      </select>
+      <select id="ruleClientFilter" aria-label="适用客户端筛选" onchange="filterPolicies()">
+        <option value="">全部客户端范围</option>
+        <option value="all">Mihomo + Clash 通用</option>
+        <option value="mihomo-only">仅 Mihomo</option>
+        <option value="clash-only">仅 Clash Classic</option>
+        <option value="clash-incompat">含 Clash 兼容问题</option>
+      </select>
+      <select id="ruleSortMode" aria-label="排序方式" onchange="changeSortMode(this.value)">
+        <option value="order">按匹配顺序 (优先级 1→N)</option>
+        <option value="type">按规则类型分组</option>
+        <option value="target">按目标策略分组</option>
+        <option value="status">按启用状态排序</option>
+      </select>
+      <button type="button" class="btn btn-ghost btn-sm" id="clearRuleFiltersBtn" hidden onclick="resetRuleFilters()">清空筛选</button>
+    </div>
+
+    <div id="orderNoticeBar" class="rule-notice-bar info" style="margin-bottom:10px;" hidden></div>
+
+    <div id="pasteBox" hidden style="margin-bottom:12px;">
+      <textarea class="code-box mono" id="pasteInput" placeholder="每行一条，支持 Clash YAML 列表（如 - DOMAIN-SUFFIX,example.com,Proxy）。自动跳过重复项并插入 MATCH 前。"></textarea>
+      <div class="policy-tools" style="margin-top:8px;margin-bottom:0;">
+        <label for="pasteClientScope" style="font-size:12.5px;color:var(--text-secondary);">导入后适用客户端：</label>
+        <select id="pasteClientScope" class="apple-select" style="height:32px;font-size:12.5px;">
+          <option value="all">全部已支持 (Mihomo + Clash)</option>
+          <option value="mihomo">仅 Mihomo / Clash Verge</option>
+          <option value="clash">仅 Clash Classic</option>
+        </select>
+        <button type="button" class="btn btn-primary btn-sm" onclick="pasteRules()">确认导入</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="el('pasteBox').hidden=true">收起</button>
+      </div>
+    </div>
+
+    <div id="policyBatch" class="policy-batch-bar" hidden>
+      <div class="batch-group">
+        <b id="policyPicked" style="color:var(--accent);font-size:13px;">已选 0</b>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="selectCurrentPage(true)">选本页</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="selectRows(true)">全选筛选结果</button>
+      </div>
+      <div id="policyRoute" class="batch-group">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="batchEnable(true)">批量启用</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="batchEnable(false)">批量禁用</button>
+        <input id="batchTarget" data-choices="rulePolicyOptions" autocomplete="off" placeholder="目标策略" aria-label="批量目标策略" style="width:130px;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="batchTarget()">改策略</button>
+        <select id="batchClientScope" aria-label="批量修改适用客户端">
+          <option value="all">Mihomo + Clash</option>
+          <option value="mihomo">仅 Mihomo</option>
+          <option value="clash">仅 Clash Classic</option>
+        </select>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="batchClients()">改客户端</button>
+        <select id="batchMovePos" aria-label="批量移动位置">
+          <option value="top">置顶 (第 1 行)</option>
+          <option value="before-match">移至 MATCH 前</option>
+        </select>
+        <button type="button" class="btn btn-secondary btn-sm" id="batchMoveBtn" onclick="batchMoveSelected()">移动</button>
+      </div>
+      <div class="batch-group" style="margin-left:auto;">
+        <button type="button" class="btn btn-danger btn-sm" onclick="requestBatchDelete()">批量删除</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="selectRows(false)">取消</button>
+      </div>
+    </div>
+
+    <div id="batchDeleteConfirm" class="rule-notice-bar error" style="margin-bottom:10px;" role="alert" hidden>
+      <span id="batchDeleteConfirmText">确认删除选中规则？</span>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-danger-solid btn-sm" onclick="confirmBatchDelete()">确认删除</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="cancelBatchDelete()">取消</button>
+      </div>
+    </div>
+
+    <div id="batchResultBanner" class="rule-notice-bar success" style="margin-bottom:10px;" role="status" hidden></div>
+
+    <datalist id="rulePolicyOptions"></datalist><datalist id="ruleProviderOptions"></datalist>
+    <div id="policyScroll">
+      <table>
+        <thead>
+          <tr>
+            <th><input type="checkbox" class="apple-check" id="policyAll" aria-label="全选所有筛选结果" data-tooltip="全选所有筛选结果（含分页）" onchange="selectRows(this.checked)"></th>
+            <th>优先级</th>
+            <th id="policyStatusCol">启用</th>
+            <th id="policyHeading"></th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="policyRows"></tbody>
+      </table>
+    </div>
+    <details id="ruleYaml"><summary>高级：直接编辑分流规则 YAML</summary><textarea class="code-box mono" id="rulesEditor" spellcheck="false"></textarea></details>
+    <details id="providerYaml"><summary>高级：直接编辑 Rule Provider YAML</summary><textarea class="code-box mono" id="ruleProvidersEditor" spellcheck="false"></textarea></details>
+  </section>
+</section>
+
+<!-- PAGE 5: 实时输出 OUTPUT -->
+<section class="view-page" data-page="output">
+  <div class="apple-card">
+    <div class="apple-card-head">
+      <div>
+        <h3 class="apple-card-title">实时渲染预览 (Live YAML)</h3>
+        <p class="apple-card-desc" id="previewStatus">已按当前编辑策略实时生成</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <div class="segmented-control" data-seg-count="2" id="previewClientSeg" role="radiogroup" aria-label="预览客户端模式">
+          <span class="segmented-thumb" aria-hidden="true"></span>
+          <button type="button" class="segmented-btn is-active" role="radio" aria-checked="true" data-preview-client="mihomo" onclick="selectPreviewClient('mihomo')">Mihomo</button>
+          <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-preview-client="clash" onclick="selectPreviewClient('clash')">Clash Classic</button>
+        </div>
+        <select id="previewClientSelect" hidden aria-label="预览目标客户端" onchange="refreshPreview()">
+          <option value="mihomo">Mihomo / Clash Verge</option>
+          <option value="clash">Clash Classic / Premium</option>
+        </select>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="refreshPreview()">
+          <span data-icon="refresh" data-icon-size="14"></span>
+          <span>重新生成</span>
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="copyText(previewEditor.value, this)">
+          <span data-icon="copy" data-icon-size="14"></span>
+          <span>复制 YAML</span>
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="downloadYAML()">
+          <span data-icon="download" data-icon-size="14"></span>
+          <span>下载文件</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="previewWarningsBanner" class="rule-notice-bar warn" style="margin:12px 16px 0;" hidden></div>
+
+    <div style="padding:0;">
+      <div class="preview-toolbar-bar">
+        <span id="previewHeaderLabel">动态装配结果 (Mihomo / Clash Verge Configuration)</span>
+        <span class="tabular" id="previewLineCount">0 行</span>
+      </div>
+      <div class="skeleton-wrap" id="previewSkeleton" hidden aria-hidden="true">
+        <div class="skeleton-line" style="width:45%;"></div>
+        <div class="skeleton-line" style="width:72%;"></div>
+        <div class="skeleton-line" style="width:58%;"></div>
+        <div class="skeleton-line" style="width:84%;"></div>
+        <div class="skeleton-line" style="width:66%;"></div>
+        <div class="skeleton-line" style="width:52%;"></div>
+      </div>
+      <pre class="code-box code-preview mono" id="previewCode" aria-label="动态装配结果"></pre>
+      <textarea id="previewEditor" hidden aria-hidden="true"></textarea>
+    </div>
+  </div>
+</section>

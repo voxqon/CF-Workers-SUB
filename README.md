@@ -40,11 +40,12 @@
 使用 Node.js 24，无需安装 npm 依赖。在项目根目录运行以下命令。
 
 ```sh
+node scripts/build.mjs
 node --check _worker.js
-node --test tests/config.test.mjs
+node --test tests/*.test.mjs
 ```
 
-测试覆盖导入、规则校验、保存、重新加载和订阅下载。可选的 YAML 对比测试需要 Python、PyYAML 和指向本地参考文件的 `CLASH_REFERENCE_CONFIG` 环境变量。未指定文件时会跳过该项。
+前端源码位于 `src/`，通过 `node scripts/build.mjs` 编译生成单文件 `_worker.js` 以兼容 Cloudflare Workers 部署。测试覆盖导入、规则校验、保存、重新加载、订阅下载及主题/UI 契约。可选的 YAML 对比测试需要 Python、PyYAML 和指向本地参考文件的 `CLASH_REFERENCE_CONFIG` 环境变量。未指定文件时会跳过该项。
 
 ## 常见问题
 
