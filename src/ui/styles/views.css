@@ -426,6 +426,11 @@
   transform: scale(0.985);
 }
 
+.metric-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 .metric-info h4 {
   font-size: 12px;
   font-weight: 600;
@@ -1057,6 +1062,10 @@
 }
 
 .disclosure-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   transition: transform var(--dur-fast) var(--ease-standard);
   color: var(--text-tertiary);
 }
@@ -1947,14 +1956,397 @@
     padding: 0 10px;
   }
 }
-.token-row {display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
-.token-row input,.token-row select {min-width:0;max-width:100%;flex:1 1 180px;background:transparent;color:inherit;border:1px solid #8886;border-radius:10px;padding:8px;font:inherit}
-#tokenList {overflow-wrap:anywhere}
-#tokenList details {padding:16px;margin:12px 0;background:var(--bg-surface);border:1px solid var(--border-hairline);border-radius:var(--radius-lg)}
-#tokenList h4 {margin:16px 0 8px;font-size:14px}
-[data-page="tokens"] p,#tokenList output {font-size:13px;line-height:1.6;color:var(--text-secondary)}
-.token-choices label {padding:8px;background:var(--bg-hover);border-radius:8px;cursor:pointer}
-.token-choices input {accent-color:var(--accent)}
-#tokenList summary {cursor:pointer;font-weight:600}
-.token-choices {display:grid;gap:8px;max-height:220px;overflow:auto}
-.token-choices input {margin-right:8px}
+/* Page 6: Token Management */
+.token-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: var(--space-4);
+}
+
+.token-notices:empty {
+  display: none;
+}
+
+.token-create-strip {
+  padding: 14px var(--space-5);
+  background: var(--bg-surface-secondary);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.token-create-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.token-create-input-wrap {
+  position: relative;
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.token-create-icon {
+  position: absolute;
+  left: 12px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.token-create-input-wrap .input {
+  width: 100%;
+  height: 36px;
+  padding-left: 36px;
+}
+
+.token-create-form .btn {
+  height: 36px;
+  padding: 0 16px;
+}
+
+.token-toolbar {
+  margin-bottom: var(--space-4);
+}
+
+.token-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.token-skeleton {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+}
+
+.token-card {
+  padding: 0;
+  overflow: hidden;
+  transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.token-card[open] {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.token-card.is-dirty {
+  border-color: var(--warning);
+}
+
+.token-card-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.token-card-summary:hover {
+  background: var(--bg-hover);
+}
+
+.token-card[open] .token-card-summary {
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface-secondary);
+}
+
+.token-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.token-status-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.token-status-badge.tone-neutral {
+  background: var(--bg-surface-secondary);
+  color: var(--text-tertiary);
+}
+
+.token-summary-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.token-summary-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.token-summary-name {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.token-summary-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.token-summary-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.token-card-body {
+  margin-top: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.token-editor-panel,
+.token-scope-panel {
+  margin-bottom: 0;
+}
+
+.token-mode-hint {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.token-output:empty {
+  display: none;
+}
+
+.token-provider-head {
+  margin-bottom: 4px;
+}
+
+.token-scope-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+
+.token-choice-search {
+  height: 30px !important;
+  width: 150px;
+  font-size: 12px !important;
+}
+
+.token-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(204px, 1fr));
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.token-choices-empty {
+  grid-column: 1 / -1;
+  padding: 14px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-secondary);
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.token-choice-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-secondary);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.token-choice-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.token-choice-chip.is-checked {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.token-choice-chip.is-checked .chip-tag {
+  background: var(--accent);
+  color: #FFFFFF;
+}
+
+.token-choice-chip.is-excluded {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--danger-text);
+  font-weight: 600;
+}
+
+.token-choice-chip.is-excluded .apple-check {
+  accent-color: var(--danger);
+}
+
+.token-choice-exclude-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--danger);
+  color: #FFFFFF;
+  flex-shrink: 0;
+}
+
+.token-choice-chip .apple-check {
+  flex-shrink: 0;
+}
+
+.token-choice-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.token-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.token-actions-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 768px) {
+  .token-workspace-card > .apple-card-head,
+  .token-workspace-card > .apple-card-body,
+  .token-create-strip {
+    padding: 12px 14px;
+  }
+  .token-toolbar .filter-pills {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+  .token-toolbar .filter-pill {
+    min-height: 36px;
+    padding: 0 11px;
+  }
+  .token-card-summary {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 13px 14px;
+  }
+  .token-summary-pills {
+    justify-content: flex-start;
+    padding-left: 27px;
+  }
+  .token-card-body {
+    padding: 12px;
+  }
+  .token-choices {
+    grid-template-columns: 1fr;
+  }
+  .token-choice-search {
+    width: 100%;
+    min-height: 36px !important;
+    font-size: 16px !important;
+  }
+  .token-create-input-wrap .input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .token-create-form .btn {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 480px) {
+  .header-actions {
+    gap: 6px;
+  }
+  .header-actions .mobile-theme-btn {
+    width: 38px;
+    min-width: 38px;
+    min-height: 38px;
+  }
+  .header-actions #logoutButton {
+    width: 38px;
+    min-width: 38px;
+    min-height: 38px;
+    padding: 0;
+  }
+  .header-actions #logoutButton .logout-label {
+    display: none;
+  }
+  .header-actions .save-pill {
+    padding: 0 8px;
+  }
+  .token-create-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .token-create-input-wrap {
+    flex: none;
+    width: 100%;
+  }
+  .token-summary-pills {
+    padding-left: 0;
+  }
+  .token-card-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .token-actions-group {
+    width: 100%;
+  }
+  .token-actions-group .btn {
+    flex: 1 1 auto;
+  }
+}

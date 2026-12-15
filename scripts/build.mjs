@@ -69,6 +69,11 @@ export function buildWorkerSource() {
 		'src/ui/styles/views.css'
 	];
 	const uiStyles = escapeEndStyle(cssFiles.map(readUTF8).join('\n\n').trim());
+	const uiLoginStyles = escapeEndStyle([
+		'src/ui/styles/tokens.css',
+		'src/ui/styles/base.css',
+		'src/ui/styles/login.css'
+	].map(readUTF8).join('\n\n').trim());
 
 	const uiThemeHeadJS = escapeEndScript(readUTF8('src/ui/scripts/theme-head.js').trim());
 
@@ -95,6 +100,7 @@ export function buildWorkerSource() {
 
 	const replacements = [
 		["/* __INLINE_LOGIN__ */ ''", JSON.stringify(readUTF8('src/ui/templates/login.html'))],
+		["/* __INLINE_UI_LOGIN_STYLES__ */ ''", JSON.stringify(uiLoginStyles)],
 		["/* __INLINE_UI_STYLES__ */ ''", JSON.stringify(uiStyles)],
 		["/* __INLINE_UI_THEME_HEAD_JS__ */ ''", JSON.stringify(uiThemeHeadJS)],
 		["/* __INLINE_UI_BODY_HTML__ */ ''", JSON.stringify(uiBodyHTML)],

@@ -39,6 +39,7 @@ import {
 } from './yaml.js';
 
 const UI_STYLES = /* __INLINE_UI_STYLES__ */ '';
+const UI_LOGIN_STYLES = /* __INLINE_UI_LOGIN_STYLES__ */ '';
 const UI_THEME_HEAD_JS = /* __INLINE_UI_THEME_HEAD_JS__ */ '';
 const UI_BODY_HTML = /* __INLINE_UI_BODY_HTML__ */ '';
 const UI_CLIENT_JS = /* __INLINE_UI_CLIENT_JS__ */ '';
@@ -117,5 +118,9 @@ function pageHeaders(nonce) {
 }
 function loginPage() {
  const nonce = randomSecret();
- return new Response(LOGIN_HTML.replace('{{NONCE}}', nonce), { headers: pageHeaders(nonce) });
+ return new Response(applyHTMLTokens(LOGIN_HTML, {
+  NONCE: nonce,
+  LOGIN_THEME_HEAD_JS: UI_THEME_HEAD_JS,
+  LOGIN_STYLES: UI_LOGIN_STYLES
+ }), { headers: pageHeaders(nonce) });
 }

@@ -20,6 +20,14 @@ assert.equal(res.status, 200);
 	return res.text();
 }
 
+async function fetchLoginHTML() {
+ const env = fixtureEnv(workerCtx.State);
+ const client = makeClient(req => workerCtx.worker.fetch(req, env));
+ const res = await client.call('/admin');
+ assert.equal(res.status, 200);
+ return res.text();
+}
+
 function makeBrowserMock({ savedTheme = null, systemDark = false, throwStorage = false } = {}) {
 	const storage = new Map();
 	if (savedTheme !== null) storage.set('cf_sub_theme_mode', savedTheme);
@@ -202,4 +210,75 @@ test('runtime theme manager tracks OS changes in system mode, persists overrides
 	blocked.ctx.uiApi.setThemeMode('dark');
 	assert.equal(blocked.ctx.uiApi.getThemeMode(), 'dark');
 	assert.equal(blocked.attrs.get('data-theme'), 'dark');
+});
+
+test('refactored login page matches Apple design tokens, CSP, FOUC theme script, and unique submit button contract', async () => {
+	const html = await fetchLoginHTML();
+	assert.match(html, /管理员登录/);
+	assert.match(html, /class="login-brand-kicker"/);
+	assert.match(html, /viewport-fit=cover/);
+	assert.match(html, /env\(safe-area-inset-bottom\)/);
+	assert.match(html, /prefers-reduced-motion/);
+	assert.match(html, /@supports not \(\(backdrop-filter:/);
+	assert.match(html, /@media \(prefers-color-scheme: dark\)/);
+	assert.match(html, /:root\[data-theme="dark"\]/);
+	assert.doesNotMatch(html, /\son[a-z]+=/i);
+	assert.match(html, /name="username"/);
+	assert.match(html, /name="password"/);
+	const buttons = html.match(/<button\b/g) || [];
+	assert.equal(buttons.length, 1);
+
+	const headMatch = html.match(/<script data-theme-init nonce="([^"]+)">([\s\S]+?)<\/script>/);
+	assert.ok(headMatch);
+	const nonce = headMatch[1];
+	const bodyScriptMatch = html.match(new RegExp(`<script nonce="${nonce}">([\\s\\S]+?)<\\/script>`));
+	assert.ok(bodyScriptMatch);
+
+	const env = makeBrowserMock({ savedTheme: 'dark', systemDark: false });
+	vm.runInContext(headMatch[2], env.ctx);
+	assert.equal(env.attrs.get('data-theme-mode'), 'dark');
+	assert.equal(env.attrs.get('data-theme'), 'dark');
+	assert.equal(env.metaTheme.content, '#000000');
+
+	const sysEnv = makeBrowserMock({ savedTheme: null, systemDark: true });
+	vm.runInContext(headMatch[2], sysEnv.ctx);
+	assert.equal(sysEnv.attrs.get('data-theme'), 'dark');
+	assert.equal(sysEnv.metaScheme.content, 'dark');
+});
+
+test('refactored token page and QR modal expose required controls, theme tokens, and client switcher', async () => {
+	const html = await fetchPanelHTML();
+	assert.match(html, /id="tokenCreate"/);
+	assert.match(html, /id="tokenReload"/);
+	assert.match(html, /id="tokenFilterPills"/);
+	assert.match(html, /id="tokenSearch"/);
+	assert.match(html, /id="tokenList"/);
+	assert.match(html, /id="tokenMetricTotal"/);
+	assert.match(html, /id="tokenHeadCount"/);
+	assert.match(html, /class="token-create-strip"/);
+	assert.doesNotMatch(html, /token-choice-id/);
+	assert.match(html, /id="qrOneTimeWarn"/);
+	assert.match(html, /id="qrClientSeg"/);
+	assert.match(html, /id="qrTokenBadge"/);
+
+	const appScript = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
+	const headScript = html.match(/<script data-theme-init nonce="[^"]+">([\s\S]+?)<\/script>/)[1];
+	const env = makeBrowserMock({ systemDark: false });
+	vm.runInContext(headScript, env.ctx);
+	vm.runInContext(appScript + '\nglobalThis.tokenApi = { openQRModal, switchQRClient, clearSecret, inspectTokenHealth, getActiveQRURL: () => activeQRURL };', env.ctx);
+
+	env.ctx.tokenApi.openQRModal('https://worker.example/sub?token=s1.id.secret&client=mihomo', { tokenName: 'iPhone', secret: 's1.id.secret' });
+	assert.equal(env.ctx.tokenApi.getActiveQRURL(), 'https://worker.example/sub?token=s1.id.secret&client=mihomo');
+	env.ctx.tokenApi.switchQRClient('clash');
+	assert.equal(env.ctx.tokenApi.getActiveQRURL(), 'https://worker.example/sub?token=s1.id.secret&client=clash');
+	env.ctx.tokenApi.clearSecret();
+	assert.equal(env.ctx.tokenApi.getActiveQRURL(), '');
+
+	const health = env.ctx.tokenApi.inspectTokenHealth(
+		{ enabled: true, count: 0, acl: { mode: 'except', ids: ['missing-node'], providers: [] } },
+		{ nodes: [{ id: 'n1', name: 'Node 1' }], providers: [] }
+	);
+	assert.equal(health.hasIssues, true);
+	assert.deepEqual(health.missingNodes, ['missing-node']);
+	assert.equal(health.needsConfig, true);
 });

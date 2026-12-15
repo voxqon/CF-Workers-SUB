@@ -1369,6 +1369,7 @@ let savedWorkspaceRevision = 0;
 let activeFilter = 'all';
 let selectedIndices = new Set();
 let activeQRURL = '';
+let activeQRSecret = '';
 let groupPolicies = normalizeGroups(initialPreferences.groups);
 let ruleProviderPolicies = [], rulePolicies = [];
 
@@ -1554,11 +1555,47 @@ function downloadYAML() {
   URL.revokeObjectURL(a.href);
   toast('已启动配置文件下载');
 }
-function openQRModal(url) {
+function openQRModal(url, meta) {
+  activeQRSecret = meta && meta.secret ? meta.secret : '';
   activeQRURL = url;
   if (el('qrContainer')) el('qrContainer').innerHTML = renderQRCodeSVG(url);
   if (el('qrUrlPreview')) el('qrUrlPreview').textContent = url;
+  if (el('qrOneTimeWarn')) el('qrOneTimeWarn').hidden = !activeQRSecret;
+  if (el('qrClientSeg')) {
+    el('qrClientSeg').hidden = !activeQRSecret;
+    syncQRClientSeg(url.includes('client=clash') ? 'clash' : 'mihomo');
+  }
+  if (el('qrTokenBadge')) {
+    const name = meta && meta.tokenName ? String(meta.tokenName) : '';
+    el('qrTokenBadge').textContent = name;
+    el('qrTokenBadge').hidden = !name;
+  }
   el('qrModal')?.classList?.add('open');
+}
+
+function syncQRClientSeg(client) {
+  const seg = el('qrClientSeg');
+  if (!seg) return;
+  const val = client === 'clash' ? 'clash' : 'mihomo';
+  if (seg.style) seg.style.setProperty('--seg-index', val === 'clash' ? '1' : '0');
+  document.querySelectorAll?.('[data-qr-client]').forEach(function (btn) {
+    const active = btn.dataset?.qrClient === val;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+}
+
+function switchQRClient(client) {
+  if (!activeQRSecret) return;
+  const val = client === 'clash' ? 'clash' : 'mihomo';
+  const base = activeQRURL ? new URL(activeQRURL) : new URL('/sub', location.href);
+  base.searchParams.set('token', activeQRSecret);
+  base.searchParams.set('client', val);
+  const url = base.toString();
+  activeQRURL = url;
+  syncQRClientSeg(val);
+  if (el('qrContainer')) el('qrContainer').innerHTML = renderQRCodeSVG(url);
+  if (el('qrUrlPreview')) el('qrUrlPreview').textContent = url;
 }
 
 // Parsing & Models
@@ -1995,6 +2032,7 @@ function markDirty(fromTemplate = false) {
     const label = pill.querySelector('span:last-child');
     if (label) label.textContent = '未保存更改';
   }
+  if (typeof renderTokenNotices === 'function') renderTokenNotices();
   updateMetrics();
   schedulePreview();
   queueWorkspaceSave();
@@ -2505,7 +2543,11 @@ async function saveWorkspace(silent) {
     }
 
     if (workspaceRevision !== savedWorkspaceRevision) queueWorkspaceSave();
-    else if (!silent) toast('工作区已成功保存');
+    else {
+      if (typeof renderTokenNotices === 'function') renderTokenNotices();
+      if (typeof loadTokens === 'function' && location.hash === '#tokens') loadTokens(true).catch(function () {});
+      if (!silent) toast('工作区已成功保存');
+    }
   } catch (err) {
     if (revisionAtStart !== workspaceRevision) return;
     const pill = el('saveState');

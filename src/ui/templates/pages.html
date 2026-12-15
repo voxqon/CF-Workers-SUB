@@ -509,12 +509,104 @@
   </div>
 </section>
 
+<!-- PAGE 6: TOKEN 管理 TOKENS -->
 <section class="view-page" data-page="tokens">
-  <div class="settings-section hero-sub-card">
-    <div class="settings-section-label"><span>订阅 Token</span></div>
-    <p>创建后请保存一次性显示的链接。展开 Token，选择来源并保存，再启用订阅。</p>
-    <form id="tokenCreate" class="token-row"><input required maxlength="80" placeholder="名称，例如手机" aria-label="Token 名称"><button class="btn btn-primary btn-sm">创建 Token</button><button type="button" id="tokenReload" class="btn btn-secondary btn-sm">刷新列表</button></form>
-    <div id="tokenList" aria-live="polite"></div>
+  <!-- Metrics Grid -->
+  <div class="metrics-grid">
+    <button type="button" class="metric-card is-active" data-token-metric="all">
+      <div class="metric-info">
+        <h4>Token 总数</h4>
+        <div class="metric-num" id="tokenMetricTotal">0</div>
+        <p id="tokenMetricRev">目录版本 v0</p>
+      </div>
+      <div class="metric-icon-wrap tone-accent" data-icon="key" data-icon-size="19"></div>
+    </button>
+    <button type="button" class="metric-card" data-token-metric="enabled">
+      <div class="metric-info">
+        <h4>已启用订阅</h4>
+        <div class="metric-num" id="tokenMetricEnabled">0</div>
+        <p id="tokenMetricReady">可用订阅 0 个</p>
+      </div>
+      <div class="metric-icon-wrap tone-success" data-icon="checkCircle" data-icon-size="19"></div>
+    </button>
+    <button type="button" class="metric-card" onclick="go('sources')">
+      <div class="metric-info">
+        <h4>可授权节点</h4>
+        <div class="metric-num" id="tokenMetricNodes">0</div>
+        <p id="tokenMetricNodesState">已保存手动节点</p>
+      </div>
+      <div class="metric-icon-wrap tone-indigo" data-icon="globe" data-icon-size="19"></div>
+    </button>
+    <button type="button" class="metric-card" onclick="go('strategy')">
+      <div class="metric-info">
+        <h4>可授权订阅源</h4>
+        <div class="metric-num" id="tokenMetricProviders">0</div>
+        <p id="tokenMetricProvidersState">已保存远程订阅</p>
+      </div>
+      <div class="metric-icon-wrap tone-warning" data-icon="rss" data-icon-size="19"></div>
+    </button>
   </div>
 
+  <!-- Dynamic Sync / Strategy Warnings -->
+  <div id="tokenNotices" class="token-notices"></div>
+
+  <!-- Unified Token Workspace Card -->
+  <div class="apple-card token-workspace-card">
+    <div class="apple-card-head">
+      <div>
+        <h3 class="apple-card-title">
+          <span>分发 Token 列表</span>
+          <span class="pill pill-accent tabular" id="tokenHeadCount">0</span>
+          <span class="pill pill-warning">密钥仅显示一次</span>
+        </h3>
+        <p class="apple-card-desc">新建后请立即保存链接；默认停用且无权限，展开条目配置授权来源并保存后即可启用订阅</p>
+      </div>
+      <div class="page-action-btns">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="go('sources')">
+          <span data-icon="sources" data-icon-size="14"></span>
+          <span>管理来源库</span>
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="tokenReload">
+          <span data-icon="refresh" data-icon-size="14"></span>
+          <span>刷新列表</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Integrated Issue Strip -->
+    <div class="token-create-strip">
+      <form id="tokenCreate" class="token-create-form">
+        <div class="token-create-input-wrap">
+          <span class="token-create-icon" data-icon="key" data-icon-size="15"></span>
+          <input class="input" required maxlength="80" placeholder="输入设备或用途名称，如 iPhone / Mac" aria-label="Token 名称">
+        </div>
+        <button type="submit" class="btn btn-primary">
+          <span data-icon="plus" data-icon-size="15"></span>
+          <span>创建 Token</span>
+        </button>
+      </form>
+    </div>
+
+    <div class="apple-card-body">
+      <!-- Filter & Search Toolbar -->
+      <div class="sources-toolbar token-toolbar">
+        <div class="filter-pills" id="tokenFilterPills">
+          <button type="button" class="filter-pill active" data-token-filter="all">全部 (<span id="tokenFilterAllCount">0</span>)</button>
+          <button type="button" class="filter-pill" data-token-filter="enabled">已启用 (<span id="tokenFilterEnabledCount">0</span>)</button>
+          <button type="button" class="filter-pill" data-token-filter="disabled">已停用 (<span id="tokenFilterDisabledCount">0</span>)</button>
+          <button type="button" class="filter-pill" data-token-filter="warn">待配置 (<span id="tokenFilterWarnCount">0</span>)</button>
+        </div>
+        <div class="search-wrap">
+          <span class="search-icon" data-icon="search" data-icon-size="15"></span>
+          <input id="tokenSearch" type="search" placeholder="搜索 Token 名称或 ID…" aria-label="搜索 Token">
+          <button type="button" class="search-clear" id="tokenSearchClear" hidden aria-label="清除搜索">
+            <span data-icon="x" data-icon-size="13"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Token Cards List -->
+      <div id="tokenList" class="token-list" aria-live="polite"></div>
+    </div>
+  </div>
 </section>
