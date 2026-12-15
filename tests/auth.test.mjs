@@ -79,6 +79,7 @@ test('isolated downloads, revisions, lost response, revocation during KV read an
  assert.equal(download.headers.get('Cache-Control'),'private, no-store');
  const text = await download.text();
  assert.match(text,/one.example/);
+ assert.match(text,/proxies:\n      - "A"/);
  assert.doesNotMatch(text,/two.example|second|feed.example/);
  const original = env.KV.get;
  let release, entered;
@@ -100,6 +101,46 @@ test('isolated downloads, revisions, lost response, revocation during KV read an
  assert.equal((await call(a.path,'DELETE',{},version(5))).status,204);
  assert.equal((await get(reset.secret)).status,404);
  assert.match(await (await get(b.secret)).text(),/two.example/);
+});
+
+test('token downloads retain workspace routing and client scope with a restricted catalog', async () => {
+ const {login,call} = setup();
+ await login();
+ const content = 'trojan://hidden@hidden.example:443#Hidden\ntrojan://ok@allowed.example:443#Visible';
+ const template = `secret: admin-only
+proxy-groups:
+  - name: Route
+    type: select
+    proxies: [Visible, Hidden]
+rule-providers:
+  region:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://rules.example/region.mrs
+rules:
+  - RULE-SET,region,Route
+  - DOMAIN,private.example,Hidden
+  - DOMAIN,meta.example,Visible # @clients=mihomo
+  - MATCH,Route`;
+ const preferences = {rules:template.split('rules:\n')[1],ruleProviders:template.split('rule-providers:\n')[1].split('rules:')[0]};
+ assert.equal((await call('/api/workspace','PUT',{content,template,preferences},version(0))).status,200);
+ const {nodes} = await (await call('/api/catalog')).json();
+ const t = await (await call('/api/tokens','POST',{name:'restricted'},createHeaders())).json();
+ const acl = {mode:'only',ids:[nodes[1].id]};
+ assert.equal((await call('/api/tokens/'+t.id,'PATCH',{enabled:true,acl},versions)).status,200);
+ for (const client of ['mihomo','clash']) {
+  const res = await call('/sub?token='+t.secret+'&client='+client);
+  assert.equal(res.status,200);
+  const yaml = await res.text();
+  assert.match(yaml,/name: "Route"[\s\S]*proxies:\n      - "Visible"/);
+  assert.match(yaml,/MATCH,Route/);
+  assert.doesNotMatch(yaml,/hidden|private\.example|admin-only/i);
+  if (client === 'mihomo') {
+   assert.match(yaml,/rule-providers:[\s\S]*region\.mrs[\s\S]*RULE-SET,region,Route/);
+   assert.match(yaml,/DOMAIN,meta.example,Visible/);
+  } else assert.doesNotMatch(yaml,/region|meta\.example/);
+ }
 });
 
 test('removed manual identities cannot restore old grants; missing exclusions fail closed', async () => {

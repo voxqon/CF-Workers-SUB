@@ -256,23 +256,25 @@ async function sourceEntries(env, ws, previous) {
 	const input = normalizeInput(parseInput(ws.sources ?? sourcesFromConfig(ws.activeTemplate)));
 	const nodes = [];
 	const seen = new Set();
-	for (const { node, name } of input.nodes) {
+	for (const item of input.nodes) {
+		const { node, name } = item;
 		const identity = typeof node === 'string' ? node.split('#')[0] : JSON.stringify({ ...node, name: undefined });
 		const fingerprint = await mac(env.IDENTITY_KEY, 'manual:' + identity);
 		const id = previous ? previous.get(fingerprint) || crypto.randomUUID() : ws.identities?.[fingerprint] || fingerprint;
 		if (previous) previous.set(fingerprint, id);
-		if (!seen.has(id)) nodes.push({ id, name, node, fingerprint });
+		if (!seen.has(id)) nodes.push({ id, name, item, fingerprint });
 		seen.add(id);
 	}
-	for (const { url, name } of input.providers) {
+	for (const item of input.providers) {
+		const { url, name } = item;
 		const fingerprint = await mac(env.IDENTITY_KEY, 'provider:' + JSON.stringify([url, name]));
 		const id = previous ? previous.get(fingerprint) || crypto.randomUUID() : ws.identities?.[fingerprint] || fingerprint;
-		nodes.push({ id, name: name || new URL(url).hostname, node: url + '#' + encodeURIComponent(name), fingerprint, remote: true });
+		nodes.push({ id, name: name || new URL(url).hostname, item, fingerprint, remote: true });
 	}
 	return nodes;
 }
-async function catalog(env, pointer) {
-	const ws = await snapshot(env, pointer);
+async function catalog(env, pointer, workspace) {
+	const ws = workspace ?? await snapshot(env, pointer);
 	const nodes = await sourceEntries(env, ws);
 	const { useNodes, useSubscriptions } = normalizePreferences(ws.settings);
 	return { nodes: nodes.filter(n => !n.remote), providers: nodes.filter(n => n.remote), enabled: useNodes, useSubscriptions, rev: pointer?.rev || 0 };
@@ -350,10 +352,21 @@ async function download({ db, env }, url) {
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const before = await check();
 		if (!before) return problem(404);
-		const allowed = permitted(await catalog(env, before.pointer), before.token.acl);
+		const ws = await snapshot(env, before.pointer);
+		const cat = await catalog(env, before.pointer, ws);
+		const allowed = permitted(cat, before.token.acl);
 		if (!allowed.length) return problem(403, '无可用来源，请检查 Token 的订阅源、节点授权和生成策略');
-		const source = allowed.map(({ node }) => typeof node === 'string' ? node : JSON.stringify(node)).join('\n');
-		const output = buildClashConfigWithReport(source, DEFAULT_CONFIG, DEFAULT_PREFERENCES, { client: url.searchParams.get('client') }).config;
+		const source = ws.sources ?? sourcesFromConfig(ws.activeTemplate);
+		const prefs = storedPreferences(ws.settings, ws.activeTemplate, source);
+		const input = {
+			nodes: allowed.filter(n => !n.remote).map(n => n.item),
+			providers: allowed.filter(n => n.remote).map(n => n.item)
+		};
+		const blocked = new Set(cat.nodes.filter(n => !allowed.includes(n)).map(n => n.name));
+		// Keep the public base independent of admin-only template fields.
+		const output = buildClashConfigWithReport(source, DEFAULT_CONFIG, prefs, {
+			client: url.searchParams.get('client'), input, blocked
+		}).config;
 		const after = await check();
 		if (!after || before.token.generation !== after.token.generation) return problem(404);
 		if (before.token.rev === after.token.rev && before.pointer?.key === after.pointer?.key) {
@@ -483,9 +496,10 @@ function jsonResponse(value, status = 200) {
 function storedPreferences(settings, template, source) {
 	const ruleProviders = Object.prototype.hasOwnProperty.call(settings, 'ruleProviders') ? settings.ruleProviders : extractYAMLSection(template, 'rule-providers');
 	const rules = Object.prototype.hasOwnProperty.call(settings, 'rules') ? settings.rules : extractYAMLSection(template, 'rules');
-	const groups = Array.isArray(settings.groups) && settings.groups.length ? settings.groups.slice() : groupsFromConfig(template, source);
+	const groups = Array.isArray(settings.groups) && settings.groups.length ? settings.groups.slice() : template === DEFAULT_CONFIG ? [] : groupsFromConfig(template, source);
 	const existing = new Set(groups.flatMap(group => [group.id, group.name]));
 	const input = normalizeInput(parseInput(source));
+	if (template === DEFAULT_CONFIG && !groups.length) return normalizePreferences({ ...settings, ruleProviders, rules });
 	const builtinTargets = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', ...input.nodes.map(node => node.name)]);
 	let templateGroups;
 	const restore = ref => {
@@ -1115,7 +1129,7 @@ function buildClashConfigWithReport(source, template = DEFAULT_CONFIG, rawPrefer
 	const targetClient = String(options?.client || 'mihomo').toLowerCase() === 'clash' ? 'clash' : 'mihomo';
 	const preferences = normalizePreferences(rawPreferences);
 	const activeSource = source == null ? sourcesFromConfig(template) : source;
-	const input = normalizeInput(parseInput(activeSource));
+	const input = options?.input ?? normalizeInput(parseInput(activeSource));
 	const parsed = {
 		nodes: preferences.useNodes ? input.nodes : [],
 		providers: preferences.useSubscriptions ? input.providers : []
@@ -1154,7 +1168,7 @@ function buildClashConfigWithReport(source, template = DEFAULT_CONFIG, rawPrefer
 		{ id: 'automatic', name: 'Automatic', type: 'url-test', includeDirect: false, includeReject: false, excluded: [], linkedGroups: [], url: '', interval: 0, tolerance: 0, strategy: '', lazy: true }
 	];
 	let requestedGroups = preferences.groups;
-	if (!requestedGroups.length) {
+	if (!requestedGroups.length && template !== DEFAULT_CONFIG) {
 		requestedGroups = normalizePreferences({ groups: groupsFromConfig(template, activeSource) }).groups;
 	}
 	if (!requestedGroups.length) requestedGroups = defaultGroups;
@@ -1178,8 +1192,10 @@ function buildClashConfigWithReport(source, template = DEFAULT_CONFIG, rawPrefer
 	const primaryGroup = groups[0] ? groups[0].name : 'Proxy';
 	if (!rules) rules = '  - GEOIP,LAN,DIRECT\n  - GEOIP,CN,DIRECT\n  - MATCH,' + primaryGroup;
 	else if (primaryGroup !== 'Proxy' && !hasConfiguredRules && template === DEFAULT_CONFIG) rules = rules.replace(/,Proxy(\s*)$/gm, ',' + primaryGroup + '$1');
-	validateRuleTargets(rules, groups, nodeNames, providerMap);
-	const compiled = compileRulesForClient(rules, providerMap, parsed, targetClient);
+	const rows = readRules(rules);
+	const activeRows = options?.blocked ? rows.filter(row => row.mode === 'form' && row.enabled && !options.blocked.has(row.target)) : rows;
+	validateRuleTargets(rules, groups, nodeNames, providerMap, activeRows);
+	const compiled = compileRulesForClient(rules, providerMap, parsed, targetClient, activeRows, !!options?.blocked);
 	let activeRuleProvidersText = ruleProviders;
 	if (targetClient === 'clash' && compiled.excludedProviders.size && ruleProviders) {
 		const keptProviders = Object.create(null);
@@ -1403,8 +1419,7 @@ function ruleCompatibilityIssues(rule, providerMap, clientId) {
 	return reasons;
 }
 
-function compileRulesForClient(rulesText, providerMap, parsed, targetClient) {
-	const rows = readRules(rulesText);
+function compileRulesForClient(rulesText, providerMap, parsed, targetClient, rows = readRules(rulesText), subscription = false) {
 	const warnings = [];
 	const excludedProviders = new Set();
 	// Providers are loaded independently of the rules that reference them.
@@ -1415,7 +1430,7 @@ function compileRulesForClient(rulesText, providerMap, parsed, targetClient) {
 	}
 	const stats = { total: 0, enabled: 0, disabled: 0, included: 0, omittedByClient: 0, omittedIncompatible: 0 };
 	const hasCustomScopeOrDisabled = rows.some(r => (r.mode === 'form' && r.enabled === false) || (r.mode === 'form' && Array.isArray(r.clients) && (!r.clients.includes('mihomo') || !r.clients.includes('clash'))));
-	if (targetClient === 'mihomo' && !hasCustomScopeOrDisabled) {
+	if (!subscription && targetClient === 'mihomo' && !hasCustomScopeOrDisabled) {
 		stats.total = rows.filter(r => r.mode === 'form').length;
 		stats.enabled = stats.total;
 		stats.included = stats.total;
@@ -1448,12 +1463,12 @@ function compileRulesForClient(rulesText, providerMap, parsed, targetClient) {
 				rule: row.type + ',' + (row.value || '') + ',' + row.target,
 				message: '第 ' + (index + 1) + ' 行已略过：' + compatReasons.join('；')
 			});
-			outputLines.push('  # [incompatible:' + targetClient + '] ' + row.type + ',' + (row.type === 'MATCH' ? '' : row.value + ',') + row.target);
+			if (!subscription) outputLines.push('  # [incompatible:' + targetClient + '] ' + row.type + ',' + (row.type === 'MATCH' ? '' : row.value + ',') + row.target);
 			return;
 		}
 		stats.included++;
 		const line = row.type + ',' + (row.type === 'MATCH' ? '' : row.value + ',') + row.target + (row.noResolve ? ',no-resolve' : '');
-		outputLines.push('  - ' + quoteRuleLine(line) + buildRuleComment(row));
+		outputLines.push('  - ' + (subscription ? scalar(line) : quoteRuleLine(line) + buildRuleComment(row)));
 	});
 	if (targetClient === 'clash' && parsed && Array.isArray(parsed.nodes)) {
 		const metaProtos = new Set();
@@ -1536,9 +1551,9 @@ function ruleTargets(rules) {
 	return new Set(readRules(rules).flatMap(rule => rule.mode === 'form' ? [rule.target] : []));
 }
 
-function validateRuleTargets(rules, groups, nodeNames, providers) {
+function validateRuleTargets(rules, groups, nodeNames, providers, rows = readRules(rules)) {
 	const validTargets = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', ...groups.map(group => group.name), ...nodeNames]);
-	for (const [index, rule] of readRules(rules).entries()) {
+	for (const [index, rule] of rows.entries()) {
 		if (rule.mode === 'comment' || rule.enabled === false) continue;
 		const error = validateRuleFormat(rule).find(issue => issue.level === 'error');
 		if (error) throw new Error('第 ' + (index + 1) + ' 行 ' + rule.type + '：' + error.message);

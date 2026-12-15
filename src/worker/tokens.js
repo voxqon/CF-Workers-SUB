@@ -5,23 +5,25 @@ async function sourceEntries(env, ws, previous) {
 	const input = normalizeInput(parseInput(ws.sources ?? sourcesFromConfig(ws.activeTemplate)));
 	const nodes = [];
 	const seen = new Set();
-	for (const { node, name } of input.nodes) {
+	for (const item of input.nodes) {
+		const { node, name } = item;
 		const identity = typeof node === 'string' ? node.split('#')[0] : JSON.stringify({ ...node, name: undefined });
 		const fingerprint = await mac(env.IDENTITY_KEY, 'manual:' + identity);
 		const id = previous ? previous.get(fingerprint) || crypto.randomUUID() : ws.identities?.[fingerprint] || fingerprint;
 		if (previous) previous.set(fingerprint, id);
-		if (!seen.has(id)) nodes.push({ id, name, node, fingerprint });
+		if (!seen.has(id)) nodes.push({ id, name, item, fingerprint });
 		seen.add(id);
 	}
-	for (const { url, name } of input.providers) {
+	for (const item of input.providers) {
+		const { url, name } = item;
 		const fingerprint = await mac(env.IDENTITY_KEY, 'provider:' + JSON.stringify([url, name]));
 		const id = previous ? previous.get(fingerprint) || crypto.randomUUID() : ws.identities?.[fingerprint] || fingerprint;
-		nodes.push({ id, name: name || new URL(url).hostname, node: url + '#' + encodeURIComponent(name), fingerprint, remote: true });
+		nodes.push({ id, name: name || new URL(url).hostname, item, fingerprint, remote: true });
 	}
 	return nodes;
 }
-async function catalog(env, pointer) {
-	const ws = await snapshot(env, pointer);
+async function catalog(env, pointer, workspace) {
+	const ws = workspace ?? await snapshot(env, pointer);
 	const nodes = await sourceEntries(env, ws);
 	const { useNodes, useSubscriptions } = normalizePreferences(ws.settings);
 	return { nodes: nodes.filter(n => !n.remote), providers: nodes.filter(n => n.remote), enabled: useNodes, useSubscriptions, rev: pointer?.rev || 0 };
@@ -99,10 +101,21 @@ async function download({ db, env }, url) {
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const before = await check();
 		if (!before) return problem(404);
-		const allowed = permitted(await catalog(env, before.pointer), before.token.acl);
+		const ws = await snapshot(env, before.pointer);
+		const cat = await catalog(env, before.pointer, ws);
+		const allowed = permitted(cat, before.token.acl);
 		if (!allowed.length) return problem(403, '无可用来源，请检查 Token 的订阅源、节点授权和生成策略');
-		const source = allowed.map(({ node }) => typeof node === 'string' ? node : JSON.stringify(node)).join('\n');
-		const output = buildClashConfigWithReport(source, DEFAULT_CONFIG, DEFAULT_PREFERENCES, { client: url.searchParams.get('client') }).config;
+		const source = ws.sources ?? sourcesFromConfig(ws.activeTemplate);
+		const prefs = storedPreferences(ws.settings, ws.activeTemplate, source);
+		const input = {
+			nodes: allowed.filter(n => !n.remote).map(n => n.item),
+			providers: allowed.filter(n => n.remote).map(n => n.item)
+		};
+		const blocked = new Set(cat.nodes.filter(n => !allowed.includes(n)).map(n => n.name));
+		// Keep the public base independent of admin-only template fields.
+		const output = buildClashConfigWithReport(source, DEFAULT_CONFIG, prefs, {
+			client: url.searchParams.get('client'), input, blocked
+		}).config;
 		const after = await check();
 		if (!after || before.token.generation !== after.token.generation) return problem(404);
 		if (before.token.rev === after.token.rev && before.pointer?.key === after.pointer?.key) {
