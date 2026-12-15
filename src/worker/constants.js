@@ -7,7 +7,6 @@ ipv6: false
 unified-delay: true
 tcp-concurrent: true
 find-process-mode: strict
-global-client-fingerprint: chrome
 external-controller: 127.0.0.1:9090
 profile:
   store-selected: true

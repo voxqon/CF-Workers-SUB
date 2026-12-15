@@ -8,7 +8,6 @@ ipv6: false
 unified-delay: true
 tcp-concurrent: true
 find-process-mode: strict
-global-client-fingerprint: chrome
 external-controller: 127.0.0.1:9090
 profile:
   store-selected: true
@@ -1079,13 +1078,13 @@ function extractYAMLSection(config, name) {
 }
 
 function staticTemplateConfig(template) {
-	const ignored = new Set(['proxies', 'proxy-providers', 'proxy-groups', 'rule-providers', 'rules']);
+	const ignored = new Set(['proxies', 'proxy-providers', 'proxy-groups', 'rule-providers', 'rules', 'global-client-fingerprint']);
 	const lines = String(template || '').replace(/\r\n/g, '\n').split('\n');
 	const kept = [];
 	let include = true;
 	for (const line of lines) {
-		const match = line.match(/^([A-Za-z_][\w.-]*)\s*:/);
-		if (match) include = !ignored.has(match[1]);
+		const match = line.match(/^(["']?)([A-Za-z_][\w.-]*)\1\s*:/);
+		if (match) include = !ignored.has(match[2]);
 		if (include) kept.push(line);
 	}
 	while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
@@ -1099,7 +1098,6 @@ function staticTemplateConfig(template) {
 		'unified-delay: true',
 		'tcp-concurrent: true',
 		'find-process-mode: strict',
-		'global-client-fingerprint: chrome',
 		'external-controller: 127.0.0.1:9090',
 		'profile:',
 		'  store-selected: true',

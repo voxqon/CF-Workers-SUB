@@ -14,6 +14,15 @@ globalThis.api = { worker, sourcesFromConfig, storedPreferences, workspaceFromCo
 const api = context.api;
 const plain = value => JSON.parse(JSON.stringify(value));
 
+test('subscriptions omit the removed global fingerprint and keep explicit node fingerprints', () => {
+	const source = 'vless://00000000-0000-4000-8000-000000000001@node.example:443?security=tls&fp=firefox#Test';
+	for (const template of [undefined, '', 'global-client-fingerprint: chrome\nmixed-port: 7891']) {
+		const yaml = api.buildClashConfig(source, template);
+		assert.doesNotMatch(yaml, /global-client-fingerprint/);
+		assert.equal(api.parsedYAMLSection(yaml, 'proxies', [])[0]['client-fingerprint'], 'firefox');
+	}
+});
+
 const fixture = `mixed-port: 7890
 allow-lan: false
 mode: rule
